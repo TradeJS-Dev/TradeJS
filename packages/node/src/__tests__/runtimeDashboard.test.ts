@@ -491,6 +491,117 @@ describe('runtime dashboard', () => {
     });
   });
 
+  it('attributes portfolio trades to their parent and retains the source strategy across intervals and revisions', async () => {
+    const now = 1_700_000_000_000;
+    const [deployment] = await mockListRuntimeDeployments();
+    const [strategy] = await mockLoadResolvedRuntimeStrategies();
+    mockListRuntimeDeployments.mockResolvedValue([
+      deployment,
+      {
+        ...deployment,
+        id: 'agent',
+        strategies: [{ ...deployment.strategies[0], strategyName: 'Selector' }],
+      },
+    ]);
+    mockLoadResolvedRuntimeStrategies.mockImplementation(
+      async ({ deploymentId }) => [
+        deploymentId === 'agent'
+          ? {
+              ...strategy,
+              strategyName: 'Selector',
+              portfolioEntry: { manifest: { name: 'Selector' } },
+            }
+          : strategy,
+      ],
+    );
+    const sourceTrade = {
+      strategy: 'TrendLine',
+      orderId: 'portfolio-closed',
+      runtimeConfigId: 'portfolio:Selector',
+      strategyRevision: 'sr1:1111111111111111',
+      deploymentId: 'agent',
+      accountId: 'crypto-main',
+      universe: 'crypto',
+      interval: '60',
+      symbol: 'BTCUSDT',
+      direction: 'LONG',
+      qty: 1,
+      entryPrice: 100,
+      entryTimestamp: now - 120_000,
+      exitPrice: 103,
+      exitTimestamp: now - 30_000,
+      closedPnl: 3,
+      status: 'closed',
+    };
+    mockGetHashJsonValues.mockResolvedValue([
+      sourceTrade,
+      {
+        ...sourceTrade,
+        orderId: 'portfolio-active',
+        strategy: 'DoubleTap',
+        interval: '15',
+        symbol: 'ETHUSDT',
+        entryTimestamp: now - 60_000,
+        exitTimestamp: undefined,
+        closedPnl: undefined,
+        currentPnl: 7,
+        status: 'active',
+      },
+      {
+        ...sourceTrade,
+        orderId: 'standalone',
+        runtimeConfigId: undefined,
+        deploymentId: deployment.id,
+        interval: '15',
+      },
+      {
+        ...sourceTrade,
+        orderId: 'wrong-deployment',
+        deploymentId: deployment.id,
+        interval: '15',
+      },
+      {
+        ...sourceTrade,
+        orderId: 'wrong-account',
+        accountId: 'other-account',
+      },
+      {
+        ...sourceTrade,
+        orderId: 'missing-scope',
+        accountId: undefined,
+      },
+    ]);
+
+    const { strategies } = await loadRuntimeDashboard({
+      userName: 'root',
+      provider: 'bybit',
+      hours: 6,
+      now,
+      projectRoot: '/project',
+    });
+
+    expect(
+      strategies.find(({ deploymentId }) => deploymentId === 'agent'),
+    ).toMatchObject({
+      summary: { totalTrades: 2, activeTrades: 1, closedTrades: 1 },
+      stat: { orders: 1, netProfit: 3 },
+      orders: [
+        { orderId: 'portfolio-closed', sourceStrategy: 'TrendLine' },
+        { orderId: 'portfolio-active', sourceStrategy: 'DoubleTap' },
+      ],
+      sourceStrategies: [
+        { name: 'DoubleTap', trades: 1, active: 1, closedPnl: 0 },
+        { name: 'TrendLine', trades: 1, active: 0, closedPnl: 3 },
+      ],
+    });
+    const standalone = strategies.find(
+      ({ deploymentId }) => deploymentId === deployment.id,
+    );
+    expect(standalone).toMatchObject({ orders: [{ orderId: 'standalone' }] });
+    expect(standalone).not.toHaveProperty('sourceStrategies');
+    expect(standalone?.orders[0]).not.toHaveProperty('sourceStrategy');
+  });
+
   it('aligns strategy revision markers to observed deployment events', async () => {
     const now = 1_700_000_000_000;
     const initialObservedAt = now - 240_000;

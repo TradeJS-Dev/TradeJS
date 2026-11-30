@@ -19,6 +19,7 @@ export interface RuntimeStrategyTradeSummary {
 
 export interface RuntimeStrategyTradeView {
   orderId: string;
+  sourceStrategy?: string;
   symbol: string;
   direction: RuntimeTradeRecord['direction'];
   status: RuntimeTradeRecord['status'];
@@ -44,6 +45,13 @@ export interface RuntimeStrategyTradeView {
   fundingFee: number | null;
   totalFee: number | null;
   lastSyncedAt: number | null;
+}
+
+export interface RuntimeSourceStrategySummary {
+  name: string;
+  trades: number;
+  active: number;
+  closedPnl: number;
 }
 
 export interface RuntimeStrategyRevisionChange {
@@ -82,6 +90,7 @@ export interface RuntimeStrategyView {
   revisionChanges: RuntimeStrategyRevisionChange[];
   recentTrades: RuntimeStrategyTradeView[];
   orders: RuntimeStrategyTradeView[];
+  sourceStrategies?: RuntimeSourceStrategySummary[];
 }
 
 export interface RuntimeStrategiesResponse {

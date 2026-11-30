@@ -17,8 +17,10 @@ import type {
   Interval,
   RuntimeDeployment,
   RuntimeDeploymentCompositionEvent,
+  RuntimeSourceStrategySummary,
   RuntimeStrategiesResponse,
   RuntimeStrategyRevisionChange,
+  RuntimeStrategyTradeView,
   StrategyConfig,
   RuntimeStrategyControlState,
   RuntimeStrategySelection,
@@ -71,6 +73,7 @@ interface RuntimeDashboardStrategyIdentity {
   strategyPackage: string;
   strategyPackageVersion: string;
   configId: string;
+  portfolioConfigId?: string;
   interval: Interval;
   universe: 'crypto' | 'tradfi';
   accountId?: string;
@@ -92,15 +95,19 @@ const groupRuntimeTradesByIdentity = (
   identities: Map<string, RuntimeDashboardStrategyIdentity>,
 ) => {
   const grouped = new Map<string, RuntimeTradeRecord[]>();
+  const entries = [...identities.entries()];
   for (const trade of trades) {
-    // Exchange-recovered trades have no interval; scope must still match uniquely.
-    const matches = [...identities.entries()].filter(([, identity]) => {
-      if (
-        trade.strategy !== identity.strategyName ||
-        (trade.interval != null &&
-          String(trade.interval) !== String(identity.interval))
-      ) {
+    const matches = entries.filter(([, identity]) => {
+      if (trade.universe && trade.universe !== identity.universe) {
         return false;
+      }
+      if (trade.runtimeConfigId?.startsWith('portfolio:')) {
+        return (
+          trade.runtimeConfigId === identity.portfolioConfigId &&
+          trade.deploymentId === identity.deploymentId &&
+          !!trade.accountId &&
+          trade.accountId === identity.accountId
+        );
       }
       if (trade.deploymentId && trade.deploymentId !== identity.deploymentId) {
         return false;
@@ -108,10 +115,12 @@ const groupRuntimeTradesByIdentity = (
       if (trade.accountId && trade.accountId !== identity.accountId) {
         return false;
       }
-      if (trade.universe && trade.universe !== identity.universe) {
-        return false;
-      }
-      return true;
+      // Exchange-recovered trades have no interval; scope must still match uniquely.
+      return (
+        trade.strategy === identity.strategyName &&
+        (trade.interval == null ||
+          String(trade.interval) === String(identity.interval))
+      );
     });
     if (matches.length !== 1) continue;
     const [runtimeKey] = matches[0];
@@ -120,6 +129,26 @@ const groupRuntimeTradesByIdentity = (
     grouped.set(runtimeKey, bucket);
   }
   return grouped;
+};
+
+const summarizeRuntimeSources = (orders: RuntimeStrategyTradeView[]) => {
+  const groups = new Map<string, RuntimeSourceStrategySummary>();
+  for (const { sourceStrategy, status, pnl } of orders) {
+    if (!sourceStrategy) continue;
+    const group = groups.get(sourceStrategy) ?? {
+      name: sourceStrategy,
+      trades: 0,
+      active: 0,
+      closedPnl: 0,
+    };
+    group.trades += 1;
+    if (status === 'active') group.active += 1;
+    if (status === 'closed') group.closedPnl += pnl ?? 0;
+    groups.set(sourceStrategy, group);
+  }
+  return [...groups.values()].sort((left, right) =>
+    left.name.localeCompare(right.name),
+  );
 };
 
 const coerceHours = (value: string | number | null | undefined) => {
@@ -684,6 +713,11 @@ export const loadRuntimeDashboard = async ({
         strategyPackage: resolvedStrategy.strategyPackage,
         strategyPackageVersion: resolvedStrategy.strategyPackageVersion,
         configId: strategyConfigId,
+        ...(resolvedStrategy.portfolioEntry
+          ? {
+              portfolioConfigId: `portfolio:${resolvedStrategy.portfolioEntry.manifest.name}`,
+            }
+          : {}),
         strategyRevision: resolvedStrategy.strategyRevision,
         controlState: resolvedStrategy.controlState,
         interval: strategyInterval,
@@ -715,6 +749,15 @@ export const loadRuntimeDashboard = async ({
       const strategyTrades = (tradesByRuntimeKey.get(runtimeKey) ?? []).sort(
         (left, right) => right.entryTimestamp - left.entryTimestamp,
       );
+      const toOrder = (
+        trade: RuntimeTradeRecord,
+      ): RuntimeStrategyTradeView => ({
+        ...toRuntimeTradeView(trade, endTime),
+        ...(identity.portfolioConfigId === trade.runtimeConfigId &&
+        identity.portfolioConfigId
+          ? { sourceStrategy: trade.strategy }
+          : {}),
+      });
       const orders = strategyTrades
         .sort((left, right) => {
           const leftDate = left.exitTimestamp ?? left.entryTimestamp;
@@ -722,7 +765,7 @@ export const loadRuntimeDashboard = async ({
 
           return rightDate - leftDate;
         })
-        .map((trade) => toRuntimeTradeView(trade, endTime));
+        .map(toOrder);
       const analytics = buildRuntimeStrategyAnalytics({
         trades: strategyTrades,
         startTime,
@@ -763,10 +806,11 @@ export const loadRuntimeDashboard = async ({
           startTime,
           endTime,
         }),
-        recentTrades: strategyTrades
-          .slice(0, 8)
-          .map((trade) => toRuntimeTradeView(trade, endTime)),
+        recentTrades: orders.slice(0, 8),
         orders,
+        ...(identity.portfolioConfigId
+          ? { sourceStrategies: summarizeRuntimeSources(orders) }
+          : {}),
       };
     }),
   );

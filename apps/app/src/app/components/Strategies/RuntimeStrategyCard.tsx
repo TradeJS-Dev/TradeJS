@@ -11,12 +11,14 @@ import {
   Portal,
   SimpleGrid,
   Stat,
+  Table,
   Text,
 } from '@chakra-ui/react';
 import { getFormatted } from '@tradejs/core/backtest';
 import type { RuntimeStrategyView, TestThresholdsKey } from '@tradejs/types';
 import {
   formatDateTime,
+  formatUsdt,
   OrdersDrawerPanel,
 } from '#components/Shared/OrdersDrawer';
 import { RuntimeStrategyChart } from './RuntimeStrategyChart';
@@ -83,7 +85,9 @@ export const RuntimeStrategyCard = ({
   const confirmAction = useActionConfirmation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
-  const [ordersOpen, setOrdersOpen] = useState(false);
+  const [ordersScope, setOrdersScope] = useState<{
+    sourceStrategy?: string;
+  } | null>(null);
   const [statsOpen, setStatsOpen] = useState(false);
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [controlSaving, setControlSaving] = useState(false);
@@ -92,6 +96,7 @@ export const RuntimeStrategyCard = ({
     [strategy],
   );
   const { lastTrade, runtimeOrders } = viewModel;
+  const selectedSource = ordersScope?.sourceStrategy;
   const deploymentPresentation = getDeploymentPresentation(
     strategy.deploymentId,
   );
@@ -253,7 +258,7 @@ export const RuntimeStrategyCard = ({
                       ? 'Resume entries'
                       : 'Pause new entries'}
                   </Menu.Item>
-                  <Menu.Item value="orders" onClick={() => setOrdersOpen(true)}>
+                  <Menu.Item value="orders" onClick={() => setOrdersScope({})}>
                     Orders
                   </Menu.Item>
                   <Menu.Item value="stat" onClick={() => setStatsOpen(true)}>
@@ -273,11 +278,19 @@ export const RuntimeStrategyCard = ({
       </Flex>
 
       <OrdersDrawerPanel
-        title={`${strategyInstanceLabel} orders`}
-        open={ordersOpen}
-        orders={runtimeOrders}
+        title={`${strategyInstanceLabel} orders${selectedSource ? ` · ${selectedSource}` : ''}`}
+        open={ordersScope !== null}
+        orders={
+          selectedSource
+            ? runtimeOrders.filter(
+                (order) => order.sourceStrategy === selectedSource,
+              )
+            : runtimeOrders
+        }
         rowHeight={RUNTIME_ORDER_ROW_HEIGHT}
-        onOpenChange={setOrdersOpen}
+        onOpenChange={(open) => {
+          if (!open) setOrdersScope(null);
+        }}
       />
 
       <RuntimeStrategyDetailsDrawer
@@ -339,6 +352,47 @@ export const RuntimeStrategyCard = ({
           title="Max Loss Streak"
         />
       </SimpleGrid>
+
+      {!!strategy.sourceStrategies?.length && (
+        <Box px={4} pb={4}>
+          <Table.Root size="sm" aria-label="Source strategies">
+            <Table.Header>
+              <Table.Row>
+                <Table.ColumnHeader>Source strategy</Table.ColumnHeader>
+                <Table.ColumnHeader textAlign="end">Trades</Table.ColumnHeader>
+                <Table.ColumnHeader textAlign="end">Active</Table.ColumnHeader>
+                <Table.ColumnHeader textAlign="end">
+                  Realized P&L
+                </Table.ColumnHeader>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
+              {strategy.sourceStrategies.map(
+                ({ name, trades, active, closedPnl }) => (
+                  <Table.Row key={name}>
+                    <Table.Cell>
+                      <Button
+                        size="xs"
+                        variant="plain"
+                        px={0}
+                        color="teal.fg"
+                        onClick={() => setOrdersScope({ sourceStrategy: name })}
+                      >
+                        {name}
+                      </Button>
+                    </Table.Cell>
+                    <Table.Cell textAlign="end">{trades}</Table.Cell>
+                    <Table.Cell textAlign="end">{active}</Table.Cell>
+                    <Table.Cell textAlign="end">
+                      {formatUsdt(closedPnl, { signed: true })}
+                    </Table.Cell>
+                  </Table.Row>
+                ),
+              )}
+            </Table.Body>
+          </Table.Root>
+        </Box>
+      )}
     </Box>
   );
 };

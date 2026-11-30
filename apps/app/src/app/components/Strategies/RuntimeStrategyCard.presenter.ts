@@ -503,7 +503,10 @@ export const buildRuntimeStrategyCardViewModel = (
 
   return {
     lastTrade: strategy.recentTrades[0],
-    runtimeOrders: strategy.orders.map(mapRuntimeOrder),
+    runtimeOrders: strategy.orders.map((order) => ({
+      ...mapRuntimeOrder(order),
+      sourceStrategy: order.sourceStrategy,
+    })),
     runtimeOrderSummaryItems: getRuntimeOrdersSummaryItems(strategy.orders),
     drawerMetrics: buildRuntimeDrawerMetrics(strategy),
     performance: buildStrategyPerformanceViewModel(strategy.orderLog),

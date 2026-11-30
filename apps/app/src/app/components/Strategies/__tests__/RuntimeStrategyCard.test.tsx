@@ -50,6 +50,21 @@ jest.mock('@chakra-ui/react', () => {
       Label: passthrough,
       ValueText: passthrough,
     },
+    Table: {
+      Root: ({
+        children,
+        'aria-label': label,
+      }: React.ComponentProps<'table'>) => (
+        <table aria-label={label}>{children}</table>
+      ),
+      Header: 'thead',
+      Body: 'tbody',
+      Row: 'tr',
+      ColumnHeader: ({ children }: React.ComponentProps<'th'>) => (
+        <th>{children}</th>
+      ),
+      Cell: ({ children }: React.ComponentProps<'td'>) => <td>{children}</td>,
+    },
     Text: passthrough,
   };
 });
@@ -60,13 +75,36 @@ jest.mock('@tradejs/core/backtest', () => ({
 
 jest.mock('#components/Shared/OrdersDrawer', () => ({
   formatDateTime: () => 'date',
-  OrdersDrawerPanel: () => null,
+  formatUsdt: (value: number) => `${value} USDT`,
+  OrdersDrawerPanel: ({
+    open,
+    orders,
+    onOpenChange,
+  }: {
+    open: boolean;
+    orders: { title: string; id: string }[];
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div role="dialog">
+        {orders.map(({ id, title }) => (
+          <div key={id}>{title}</div>
+        ))}
+        <button onClick={() => onOpenChange(false)}>Close orders</button>
+      </div>
+    ) : null,
 }));
 
 jest.mock('../RuntimeStrategyCard.presenter', () => ({
-  buildRuntimeStrategyCardViewModel: () => ({
+  buildRuntimeStrategyCardViewModel: (strategy: RuntimeStrategyView) => ({
     lastTrade: null,
-    runtimeOrders: [],
+    runtimeOrders: strategy.orders.map(
+      ({ orderId, symbol, sourceStrategy }) => ({
+        id: orderId,
+        title: symbol,
+        sourceStrategy,
+      }),
+    ),
   }),
   getColorByLevel: () => 'gray.300',
   RUNTIME_ORDER_ROW_HEIGHT: 100,
@@ -117,6 +155,7 @@ const strategy = {
   summary: { totalTrades: 5, activeTrades: 2 },
   stat: {},
   orderLog: [],
+  orders: [],
   revisionChanges: [],
 } as unknown as RuntimeStrategyView;
 
@@ -137,6 +176,53 @@ describe('RuntimeStrategyCard', () => {
     expect(screen.queryByText('version: 3.2.1')).toBeNull();
     expect(screen.queryByText('generation: candidate')).toBeNull();
     expect(screen.queryByText('max loss: 1')).toBeNull();
+    expect(
+      screen.queryByRole('table', { name: 'Source strategies' }),
+    ).toBeNull();
+  });
+
+  it('shows source strategy totals and opens only that strategy’s orders', () => {
+    const portfolio = {
+      ...strategy,
+      sourceStrategies: [
+        { name: 'DoubleTap', trades: 1, active: 1, closedPnl: 0 },
+        { name: 'TradingPatterns', trades: 1, active: 0, closedPnl: 3 },
+      ],
+      orders: [
+        {
+          orderId: 'double-tap',
+          symbol: 'ETHUSDT',
+          sourceStrategy: 'DoubleTap',
+        },
+        {
+          orderId: 'patterns',
+          symbol: 'BTCUSDT',
+          sourceStrategy: 'TradingPatterns',
+        },
+      ],
+    } as RuntimeStrategyView;
+    render(
+      <RuntimeStrategyCard
+        strategy={portfolio}
+        provider="bybit"
+        startTimestamp={100}
+        endTimestamp={200}
+        onUpdated={jest.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole('table', { name: 'Source strategies' }),
+    ).toBeTruthy();
+    expect(screen.getByText('3 USDT')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'TradingPatterns' }));
+    expect(screen.getByText('BTCUSDT')).toBeTruthy();
+    expect(screen.queryByText('ETHUSDT')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close orders' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Orders' }));
+    expect(screen.getByText('BTCUSDT')).toBeTruthy();
+    expect(screen.getByText('ETHUSDT')).toBeTruthy();
   });
 
   it('keeps Revisions last in Actions and opens its drawer', () => {
