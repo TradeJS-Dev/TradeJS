@@ -1263,9 +1263,17 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
       let order = active.result.list.find(
         (o) => o.orderLinkId === orderId && o.symbol === symbol,
       );
-      if (!order) {
+      // Keep the unfiltered lookup for fills. Bybit only exposes these
+      // three terminal statuses for 24 hours and requires an explicit filter.
+      const historyQueries = [
+        query,
+        { ...query, orderStatus: 'Cancelled,Rejected,Deactivated' },
+      ];
+      for (const historyQuery of historyQueries) {
+        if (order) break;
         const history = await withTimeout(
-          client.getHistoricOrders(query),
+          // @ts-expect-error The Bybit API accepts comma-separated statuses; the SDK types only one.
+          client.getHistoricOrders(historyQuery),
           POSITION_SNAPSHOT_TIMEOUT_MS,
           `bybit entry history ${symbol}`,
         );
@@ -1275,7 +1283,7 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
           (o) => o.orderLinkId === orderId && o.symbol === symbol,
         );
       }
-      if (!order) return null;
+      if (!order) return null; // No authoritative status is available.
       const filledQty = Number(order.cumExecQty);
       if (
         typeof order.cumExecQty !== 'string' ||

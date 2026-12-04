@@ -608,53 +608,62 @@ describe('ByBitConnectorCreator', () => {
     });
   });
 
-  it.each(['Filled', 'PartiallyFilled', 'Cancelled', 'Rejected'])(
-    'observes authoritative order state %s by exact link id',
-    async (orderStatus) => {
+  it.each([
+    ['Filled', '1', 1, 'filled'],
+    ['PartiallyFilled', '.5', 1, 'partial'],
+    ['PartiallyFilledCanceled', '.5', 25, 'cancelled'],
+    ['Cancelled', '0', 1, 'cancelled'],
+    ['Rejected', '0', 1, 'rejected'],
+    ['Deactivated', '0', 1, 'cancelled'],
+    ['Cancelled', '0', 25, null],
+  ] as const)(
+    'observes %s with cumulative fill %s after %i hours as %s',
+    async (orderStatus, cumExecQty, ageHours, status) => {
+      const symbol = 'BTCUSDT';
+      const orderLinkId = 'entry';
+      const order = { symbol, orderLinkId, orderStatus, cumExecQty };
+      const requiresFilter = ['Cancelled', 'Rejected', 'Deactivated'].includes(
+        orderStatus,
+      );
       const client = {
         getActiveOrders: jest.fn(async () => ({
           retCode: 0,
           result: { list: [] },
         })),
-        getHistoricOrders: jest.fn(async () => ({
-          retCode: 0,
-          result: {
-            list: [
-              {
-                symbol: 'BTCUSDT',
-                orderLinkId: 'entry',
-                orderStatus,
-                cumExecQty:
-                  orderStatus === 'Filled'
-                    ? '1'
-                    : orderStatus === 'PartiallyFilled'
-                      ? '.5'
-                      : '0',
-              },
-            ],
+        getHistoricOrders: jest.fn(
+          async ({ orderStatus: filter }: { orderStatus?: string }) => {
+            const visible = requiresFilter
+              ? ageHours <= 24 && filter?.split(',').includes(orderStatus)
+              : !filter;
+            return { retCode: 0, result: { list: visible ? [order] : [] } };
           },
-        })),
+        ),
       };
-      mockedGetClient.mockResolvedValue(client as any);
+      mockedGetClient.mockResolvedValue(client as unknown as RestClientV5);
       const connector = await ByBitConnectorCreator({ userName: 'alice' });
-      expect(
-        await connector.getEntryOrderObservation?.({
-          symbol: 'BTCUSDT',
-          orderId: 'entry',
-        }),
-      ).toMatchObject({
-        id: 'entry',
-        status: (
-          {
-            Filled: 'filled',
-            PartiallyFilled: 'partial',
-            Cancelled: 'cancelled',
-            Rejected: 'rejected',
-          } as Record<string, string>
-        )[orderStatus],
+      const observation = await connector.getEntryOrderObservation!({
+        symbol,
+        orderId: orderLinkId,
       });
-      expect(client.getHistoricOrders).toHaveBeenCalledWith(
-        expect.objectContaining({ orderLinkId: 'entry', symbol: 'BTCUSDT' }),
+      expect(observation).toEqual(
+        status === null
+          ? null
+          : {
+              id: orderLinkId,
+              status,
+              filledQty: Number(cumExecQty),
+              positionId: orderLinkId,
+            },
+      );
+      const query = { category: 'linear', symbol, orderLinkId };
+      expect(client.getActiveOrders).toHaveBeenCalledWith(query);
+      expect(client.getHistoricOrders.mock.calls).toEqual(
+        requiresFilter
+          ? [
+              [query],
+              [{ ...query, orderStatus: 'Cancelled,Rejected,Deactivated' }],
+            ]
+          : [[query]],
       );
     },
   );
