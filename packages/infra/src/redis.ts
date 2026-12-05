@@ -1208,3 +1208,99 @@ export const redisKeys = {
   mlResult: (strategyName: string, signalId: string) =>
     `ml:${strategyName}:results:${signalId}`,
 };
+
+export const entryLifecycleRetentionMs = 30 * TTL_1D * 1_000;
+export const entryLifecycleMaxRecords = 4_096;
+export const entryLifecycleMaxRecordBytes = 16_384;
+const entryLifecycleIndex = 'tradejs:entry-lifecycle:v1:admissions';
+const entryLifecycleEvictedThrough =
+  'tradejs:entry-lifecycle:v1:evicted-through';
+const entryLifecycleRecordPrefix = 'tradejs:entry-lifecycle:v1:entry:';
+const entryLifecycleRecordKey = (id: string) => entryLifecycleRecordPrefix + id;
+
+export const entryLifecycleStorage = {
+  async create(id: string, admittedAt: number, value: string) {
+    if (Buffer.byteLength(value) > entryLifecycleMaxRecordBytes)
+      throw new Error('ENTRY_LIFECYCLE_RECORD_TOO_LARGE');
+    const redis = await requireReadyRedis();
+    const result = await redis.eval(
+      `
+      redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
+      if not redis.call('SET', KEYS[2], ARGV[3], 'PXAT', ARGV[4], 'NX') then
+        return 0
+      end
+      redis.call('ZADD', KEYS[1], ARGV[5], ARGV[6])
+      if redis.call('PEXPIREAT', KEYS[1], ARGV[4], 'NX') == 0 then
+        redis.call('PEXPIREAT', KEYS[1], ARGV[4], 'GT')
+      end
+      if redis.call('ZCARD', KEYS[1]) > tonumber(ARGV[2]) then
+        local oldest = redis.call('ZPOPMIN', KEYS[1])
+        redis.call('DEL', ARGV[7] .. oldest[1])
+        local through = math.max(tonumber(oldest[2]), tonumber(redis.call('GET', KEYS[3]) or '0'))
+        redis.call('SET', KEYS[3], through, 'PXAT', through + tonumber(ARGV[8]))
+        if oldest[1] == ARGV[6] then return 0 end
+      end
+      return 1
+      `,
+      3,
+      entryLifecycleIndex,
+      entryLifecycleRecordKey(id),
+      entryLifecycleEvictedThrough,
+      Date.now() - entryLifecycleRetentionMs,
+      entryLifecycleMaxRecords,
+      value,
+      admittedAt + entryLifecycleRetentionMs,
+      admittedAt,
+      id,
+      entryLifecycleRecordPrefix,
+      entryLifecycleRetentionMs,
+    );
+    if (result !== 1) throw new Error('ENTRY_LIFECYCLE_ADMISSION_NOT_STORED');
+  },
+
+  async evictedThrough() {
+    const value = await (
+      await requireReadyRedis()
+    ).get(entryLifecycleEvictedThrough);
+    return value === null ? null : Number(value);
+  },
+
+  async get(id: string) {
+    return (await requireReadyRedis()).get(entryLifecycleRecordKey(id));
+  },
+
+  async compare(id: string, previous: string, value: string) {
+    if (Buffer.byteLength(value) > entryLifecycleMaxRecordBytes)
+      throw new Error('ENTRY_LIFECYCLE_RECORD_TOO_LARGE');
+    return (
+      (await (
+        await requireReadyRedis()
+      ).eval(
+        `
+        if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+        redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
+        return 1
+        `,
+        1,
+        entryLifecycleRecordKey(id),
+        previous,
+        value,
+      )) === 1
+    );
+  },
+
+  async *read(startTime: number, endTime: number) {
+    const redis = await requireReadyRedis();
+    const ids = await redis.zrangebyscore(
+      entryLifecycleIndex,
+      Math.max(startTime, Date.now() - entryLifecycleRetentionMs),
+      `(${endTime}`,
+    );
+    for (let offset = 0; offset < ids.length; offset += 64) {
+      const keys = ids.slice(offset, offset + 64).map(entryLifecycleRecordKey);
+      for (const value of await redis.mget(...keys)) {
+        if (value !== null) yield value;
+      }
+    }
+  },
+};

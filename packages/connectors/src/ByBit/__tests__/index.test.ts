@@ -621,7 +621,14 @@ describe('ByBitConnectorCreator', () => {
     async (orderStatus, cumExecQty, ageHours, status) => {
       const symbol = 'BTCUSDT';
       const orderLinkId = 'entry';
-      const order = { symbol, orderLinkId, orderStatus, cumExecQty };
+      const order = {
+        symbol,
+        orderLinkId,
+        orderStatus,
+        cumExecQty,
+        orderId: 'exchange-order',
+        updatedTime: '1796400000123',
+      };
       const requiresFilter = ['Cancelled', 'Rejected', 'Deactivated'].includes(
         orderStatus,
       );
@@ -653,6 +660,9 @@ describe('ByBitConnectorCreator', () => {
               status,
               filledQty: Number(cumExecQty),
               positionId: orderLinkId,
+              exchangeOrderId: 'exchange-order',
+              exchangeTime: 1796400000123,
+              receivedAt: expect.any(Number),
             },
       );
       const query = { category: 'linear', symbol, orderLinkId };
@@ -667,6 +677,78 @@ describe('ByBitConnectorCreator', () => {
       );
     },
   );
+  it('reads the exact entry trades across pages, preserving exchange time and missing time', async () => {
+    const row = {
+      symbol: 'BTCUSDT',
+      orderLinkId: 'entry-client',
+      orderId: 'entry-exchange',
+      execType: 'Trade',
+      execPrice: '101.5',
+      execQty: '0.5',
+    };
+    const late = { ...row, execId: 'late', execTime: '1796400000250' };
+    const getExecutionList = jest
+      .fn()
+      .mockResolvedValueOnce({
+        retCode: 0,
+        result: { list: [late], nextPageCursor: 'page-2' },
+      })
+      .mockResolvedValueOnce({
+        retCode: 0,
+        result: {
+          list: [
+            late,
+            { ...row, execId: 'no-clock', execTime: '' },
+            {
+              ...row,
+              orderLinkId: 'unrelated',
+              execId: 'unexpected',
+              execTime: '1796400000100',
+            },
+          ],
+        },
+      });
+    mockedGetClient.mockResolvedValue({
+      getExecutionList,
+    } as unknown as RestClientV5);
+    const connector = await ByBitConnectorCreator({ userName: 'alice' });
+    const window = { startTime: 1796400000000, endTime: 1796400001000 };
+    const result = await connector.getEntryExecutionFills!({
+      symbol: 'BTCUSDT',
+      clientOrderId: 'entry-client',
+      ...window,
+    });
+    expect(result).toEqual({
+      complete: true,
+      fills: [
+        {
+          executionId: 'late',
+          exchangeOrderId: 'entry-exchange',
+          exchangeTime: 1796400000250,
+          receivedAt: expect.any(Number),
+          qty: 0.5,
+          price: 101.5,
+        },
+        {
+          executionId: 'no-clock',
+          exchangeOrderId: 'entry-exchange',
+          exchangeTime: null,
+          receivedAt: expect.any(Number),
+          qty: 0.5,
+          price: 101.5,
+        },
+      ],
+    });
+    expect(getExecutionList).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        orderLinkId: 'entry-client',
+        execType: 'Trade',
+        cursor: 'page-2',
+        ...window,
+      }),
+    );
+  });
+
   it('reads all position pages and rejects a failed continuation instead of returning a partial basket', async () => {
     const row = (symbol: string) => ({
       symbol,
@@ -1205,6 +1287,9 @@ describe('ByBitConnectorCreator', () => {
         .mockResolvedValueOnce('quantity-retry')
         .mockResolvedValue('quantity-retry-r1');
       const onRejected = jest.fn(async () => {});
+      const sent = jest.fn(async () => {});
+      const response = jest.fn(async () => {});
+      const prepareEntrySubmission = jest.fn(async () => ({ sent, response }));
       const success = await connector.placeOrder({
         symbol: 'BTCUSDT',
         price: 1,
@@ -1214,9 +1299,41 @@ describe('ByBitConnectorCreator', () => {
         signal,
         beforeSubmit,
         onRejected,
+        prepareEntrySubmission,
         orderId: 'quantity-retry',
       });
       expect(onRejected).toHaveBeenNthCalledWith(1, true);
+      expect(prepareEntrySubmission).toHaveBeenCalledTimes(submissions);
+      expect(prepareEntrySubmission).toHaveBeenNthCalledWith(
+        1,
+        'quantity-retry',
+        10000,
+      );
+      expect(prepareEntrySubmission.mock.invocationCallOrder[0]).toBeLessThan(
+        submitOrder.mock.invocationCallOrder[0],
+      );
+      expect(sent).toHaveBeenCalledTimes(submissions);
+      expect(response).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          status: 'rejected',
+          code: 10001,
+          receivedAt: expect.any(Number),
+        }),
+      );
+      if (submissions === 2) {
+        expect(prepareEntrySubmission).toHaveBeenNthCalledWith(
+          2,
+          'quantity-retry-r1',
+          5000,
+        );
+        expect(response).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            status: expectedSuccess ? 'accepted' : 'rejected',
+          }),
+        );
+      }
       expect(success).toBe(expectedSuccess);
       expect(submitOrder).toHaveBeenCalledTimes(submissions);
       expect(submitOrder).toHaveBeenNthCalledWith(

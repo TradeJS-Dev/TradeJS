@@ -4,3 +4,5 @@ export * from './diagnostics/runtimeEvidenceProducer';
 export * from './diagnostics/runtimeFeedbackArtifacts';
 export * from './diagnostics/mcpFeedbackContract';
 export * from './diagnostics/mcpBundleDownload';
+
+export * from './diagnostics/entryLifecycle';

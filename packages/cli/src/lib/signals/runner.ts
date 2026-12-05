@@ -30,6 +30,10 @@ import { getTimestamp } from '@tradejs/core/time';
 import { logger } from '@tradejs/infra/logger';
 import { observeRuntimeDeploymentComposition } from '@tradejs/infra/runtimeDeploymentEvents';
 import { saveRuntimeDeploymentHeartbeat } from '@tradejs/infra/runtimeHeartbeats';
+import {
+  entryLifecycleEnabled,
+  createEntryLifecycleReconciler,
+} from '@tradejs/node/diagnostics';
 import { getRuntimeDeployment } from '@tradejs/node/runtimeStrategies';
 import {
   Connector,
@@ -1163,6 +1167,8 @@ export const createSignalsRunner = (
     const sessions = new Map<string, SignalsSession>();
     const daemonStartedAt = Date.now();
     const lastBoundaryByScope = new Map<string, number>();
+    const reconcileEntryLifecycles = createEntryLifecycleReconciler();
+    let lifecycleReconciliation: Promise<void> | undefined;
     const stop = (signalName: string) => {
       logger.info('signals daemon stopping by %s', signalName);
       abortController.abort();
@@ -1191,6 +1197,44 @@ export const createSignalsRunner = (
           });
           if (!currentDeployment) {
             throw new Error(`Runtime deployment not found: ${deploymentId}`);
+          }
+          if (
+            entryLifecycleEnabled() &&
+            !config.cacheOnly &&
+            !config.portfolioShadow &&
+            !lifecycleReconciliation
+          ) {
+            const { id, accountId, connectorName } = currentDeployment;
+            const scope = {
+              userName: config.userName,
+              deploymentId: id,
+              accountId,
+              connectorName,
+            };
+            lifecycleReconciliation = reconcileEntryLifecycles(
+              scope,
+              async () => {
+                const factory = await getConnectorCreatorByName(
+                  connectorName,
+                  projectRoot,
+                );
+                return factory?.({
+                  userName: config.userName,
+                  accountId,
+                  deploymentId: id,
+                });
+              },
+            )
+              .catch((error: unknown) => {
+                logger.warn(
+                  'Entry lifecycle reconciliation failed (%s): %s',
+                  id,
+                  String(error),
+                );
+              })
+              .finally(() => {
+                lifecycleReconciliation = undefined;
+              });
           }
           compositionSnapshotRecorder?.observe(
             currentDeployment.deploymentCompositionId,
@@ -1322,6 +1366,7 @@ export const createSignalsRunner = (
         },
       });
     } finally {
+      await lifecycleReconciliation;
       process.removeListener('SIGINT', stopOnSigint);
       process.removeListener('SIGTERM', stopOnSigterm);
       for (const session of sessions.values()) {

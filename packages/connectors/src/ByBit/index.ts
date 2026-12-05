@@ -29,6 +29,7 @@ import {
   ConnectorCreator,
   Direction,
   ExchangeEntryRecord,
+  EntryExecutionFill,
   GetClosedPnlParams,
   Interval,
   Position,
@@ -1260,6 +1261,7 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
       );
       if (active.retCode !== 0)
         throw new Error(`Bybit order observation failed: ${active.retCode}`);
+      let receivedAt = Date.now();
       let order = active.result.list.find(
         (o) => o.orderLinkId === orderId && o.symbol === symbol,
       );
@@ -1279,6 +1281,7 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
         );
         if (history.retCode !== 0)
           throw new Error(`Bybit order history failed: ${history.retCode}`);
+        receivedAt = Date.now();
         order = history.result.list.find(
           (o) => o.orderLinkId === orderId && o.symbol === symbol,
         );
@@ -1305,7 +1308,19 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
               : filledQty > 0
                 ? 'partial'
                 : 'pending';
-      return { id: orderId, status, filledQty, positionId: orderId };
+      const exchangeTime = Number(order.updatedTime);
+      return {
+        id: orderId,
+        status,
+        filledQty,
+        positionId: orderId,
+        exchangeOrderId: order.orderId || undefined,
+        exchangeTime:
+          exchangeTime > 0 && Number.isSafeInteger(exchangeTime)
+            ? exchangeTime
+            : undefined,
+        receivedAt,
+      };
     },
 
     getOpenPositionPnl: async () => {
@@ -1509,6 +1524,76 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
         .filter((item): item is NonNullable<typeof item> => item != null);
     },
 
+    getEntryExecutionFills: async ({
+      symbol,
+      clientOrderId,
+      startTime,
+      endTime,
+    }) => {
+      const client = await getPrivateClient();
+      if (!client) throw new Error('Bybit private client is unavailable');
+      const fills = new Map<string, EntryExecutionFill>();
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      let complete = true;
+      for (let page = 0; page < EXECUTION_MAX_PAGES; page += 1) {
+        const response = await withTimeout(
+          client.getExecutionList({
+            category: BYBIT_CATEGORY,
+            symbol,
+            orderLinkId: clientOrderId,
+            startTime,
+            endTime,
+            execType: 'Trade',
+            limit: EXECUTION_PAGE_LIMIT,
+            ...(cursor ? { cursor } : {}),
+          }),
+          POSITION_SNAPSHOT_TIMEOUT_MS,
+          `bybit entry fills ${symbol}`,
+        );
+        const receivedAt = Date.now();
+        if (response.retCode !== 0 || !Array.isArray(response.result?.list))
+          throw new Error(`Bybit entry fills failed: ${response.retCode}`);
+        for (const row of response.result.list) {
+          if (
+            row.orderLinkId !== clientOrderId ||
+            row.symbol !== symbol ||
+            row.execType !== 'Trade'
+          )
+            continue;
+          const qty = Number(row.execQty);
+          const price = Number(row.execPrice);
+          const time = Number(row.execTime);
+          if (
+            !row.execId ||
+            !row.orderId ||
+            !Number.isFinite(qty) ||
+            qty <= 0 ||
+            !Number.isFinite(price) ||
+            price <= 0
+          ) {
+            complete = false;
+            continue;
+          }
+          if (!fills.has(row.execId))
+            fills.set(row.execId, {
+              executionId: row.execId,
+              exchangeOrderId: row.orderId,
+              exchangeTime:
+                time > 0 && Number.isSafeInteger(time) ? time : null,
+              receivedAt,
+              qty,
+              price,
+            });
+        }
+        cursor = response.result.nextPageCursor;
+        if (!cursor) return { fills: [...fills.values()], complete };
+        if (seenCursors.has(cursor)) break;
+        seenCursors.add(cursor);
+      }
+      return { fills: [...fills.values()], complete: false };
+    },
+
     getEntryExecutions: async ({
       startTime,
       endTime,
@@ -1632,6 +1717,7 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
       leverage,
       beforeSubmit,
       onRejected,
+      prepareEntrySubmission,
     }) => {
       return withBybitOrderLock(
         JSON.stringify([
@@ -1817,19 +1903,56 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
               orderId = admittedOrderId;
               if (signal) signal.orderId = orderId;
             }
-            const orderRes = await client.submitOrder({
+            const submission = {
               category: BYBIT_CATEGORY,
               symbol,
               price: entryNormalized?.priceStr || undefined,
-              side: isLong ? 'Buy' : 'Sell',
-              orderType: isLimit ? 'Limit' : 'Market',
+              side: isLong ? ('Buy' as const) : ('Sell' as const),
+              orderType: isLimit ? ('Limit' as const) : ('Market' as const),
               qty: orderQtyStr,
-              orderFilter: 'Order',
-              orderLinkId:
-                typeof orderId === 'string' && orderId.trim()
-                  ? orderId
-                  : undefined,
-            });
+              orderFilter: 'Order' as const,
+              orderLinkId: orderId?.trim() ? orderId : undefined,
+            };
+            if (prepareEntrySubmission && !submission.orderLinkId) {
+              throw new Error('ENTRY_LIFECYCLE_CLIENT_ORDER_ID_REQUIRED');
+            }
+            const receipt = submission.orderLinkId
+              ? await prepareEntrySubmission?.(submission.orderLinkId, orderQty)
+              : undefined;
+            const sentAt = Date.now();
+            const request = client.submitOrder(submission).then(
+              async (response) => {
+                const receivedAt = Date.now();
+                const exchangeTime = Number(response.time);
+                await receipt?.response({
+                  receivedAt,
+                  ...(exchangeTime > 0 && Number.isSafeInteger(exchangeTime)
+                    ? { exchangeTime }
+                    : {}),
+                  exchangeOrderId: response.result?.orderId || undefined,
+                  code: response.retCode,
+                  status:
+                    response.retCode === 0
+                      ? 'accepted'
+                      : definiteOrderRejections.has(response.retCode) ||
+                          isMaxOrderQuantityRejected(response)
+                        ? 'rejected'
+                        : 'unknown',
+                });
+                return response;
+              },
+              async (error: unknown) => {
+                await receipt?.response({
+                  receivedAt: Date.now(),
+                  status: 'unknown',
+                });
+                throw error;
+              },
+            );
+            const [orderRes] = await Promise.all([
+              request,
+              receipt?.sent(sentAt),
+            ]);
 
             logger.log(
               getLogLevel(orderRes),

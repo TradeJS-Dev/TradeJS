@@ -30,6 +30,9 @@ export interface PortfolioOrderObservation {
   id: string;
   status: 'pending' | 'partial' | 'filled' | 'cancelled' | 'rejected';
   filledQty: number;
+  exchangeOrderId?: string;
+  exchangeTime?: number;
+  receivedAt?: number;
   /** Durable receipt: original order terminal and compensation confirmed flat. */
   compensated?: boolean;
   positionId?: string;

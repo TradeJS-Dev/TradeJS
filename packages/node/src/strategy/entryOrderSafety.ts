@@ -171,7 +171,9 @@ export async function withEntryOrderSafety<T>({
       symbol,
       orderId: admittedId,
     });
-    return fact?.id === admittedId ? fact : null;
+    if (fact?.id !== admittedId) return null;
+    await submittedOrder?.observeEntryOrder?.(fact);
+    return fact;
   };
   const settle = async (compensated = false) => {
     if (!claim) return;
@@ -241,6 +243,20 @@ export async function withEntryOrderSafety<T>({
       const accepted = await connector.placeOrder({
         ...request,
         orderId: admittedId,
+        ...(request.prepareEntrySubmission
+          ? {
+              prepareEntrySubmission: async (id, qty) => {
+                try {
+                  return await request.prepareEntrySubmission!(id, qty);
+                } catch (error) {
+                  // This hook runs before the exchange call. Release the claim
+                  // and any portfolio reservation through the pre-submit path.
+                  submissionStarted = false;
+                  throw error;
+                }
+              },
+            }
+          : {}),
         beforeSubmit: async (context) => {
           const nextId = await request.beforeSubmit?.({
             ...context,

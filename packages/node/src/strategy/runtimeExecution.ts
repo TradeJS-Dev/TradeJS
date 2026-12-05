@@ -1,3 +1,7 @@
+import {
+  beginEntryLifecycle,
+  type EntryLifecycleScope,
+} from '../diagnostics/entryLifecycle';
 import { withEntryOrderSafety } from './entryOrderSafety';
 import type { PortfolioCoordinator } from '../portfolio';
 import { logger } from '@tradejs/infra/logger';
@@ -252,6 +256,7 @@ const executeAdmittedEntryDecision = async ({
   ml,
   ai,
   recordRuntimeJournal,
+  entryLifecycleScope,
   invokeStageHooks,
   notifyRuntimeError,
   markPortfolioSubmitted,
@@ -274,6 +279,7 @@ const executeAdmittedEntryDecision = async ({
   ml?: StrategyHookMlContext;
   ai?: StrategyHookAiContext;
   recordRuntimeJournal: boolean;
+  entryLifecycleScope?: EntryLifecycleScope;
   invokeStageHooks: <TReturn = unknown>(
     stage: StrategyHookStage,
     hook: ((params: any) => Promise<TReturn> | TReturn) | undefined,
@@ -321,10 +327,34 @@ const executeAdmittedEntryDecision = async ({
       throw error;
     }
   };
+  let lifecycle: Awaited<ReturnType<typeof beginEntryLifecycle>> | undefined;
   try {
     if (signal) {
+      if (entryLifecycleScope) {
+        lifecycle = await beginEntryLifecycle({
+          ...entryLifecycleScope,
+          admittedAt: Date.now(),
+          strategy: signal.strategy,
+          strategyRevision:
+            signal.runtimeLineage?.strategyRevision ??
+            signal.strategyRevision ??
+            null,
+          deploymentCompositionId:
+            signal.runtimeLineage?.deploymentCompositionId ?? null,
+          symbol,
+          signalId: signal.signalId,
+        });
+        if (!connector.getEntryExecutionFills)
+          throw new Error('ENTRY_LIFECYCLE_CONNECTOR_UNSUPPORTED');
+      }
       await executeEntryOrder({
         connector,
+        ...(lifecycle
+          ? {
+              prepareEntrySubmission: lifecycle.prepare,
+              observeEntryOrder: lifecycle.observeOrder,
+            }
+          : {}),
         userName: hookCtx.userName,
         symbol,
         direction: decision.entryContext.direction,
@@ -538,6 +568,8 @@ const executeAdmittedEntryDecision = async ({
       logger.error('order error: %s %s', symbol, err);
     }
     return signal ?? 'ORDER_ERROR';
+  } finally {
+    await lifecycle?.finish();
   }
 
   return signal ?? decision.code;

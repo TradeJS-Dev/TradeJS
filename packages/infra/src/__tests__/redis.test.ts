@@ -1,6 +1,8 @@
 type MockRedisClient = {
   on: jest.Mock;
   scan: jest.Mock;
+  mget: jest.Mock;
+  zrangebyscore: jest.Mock;
   call: jest.Mock;
   get: jest.Mock;
   getdel: jest.Mock;
@@ -21,6 +23,8 @@ const createMockRedisClient = (): MockRedisClient => {
       return client;
     }),
     scan: jest.fn(),
+    mget: jest.fn(),
+    zrangebyscore: jest.fn(),
     call: jest.fn(),
     get: jest.fn(),
     getdel: jest.fn(),
@@ -82,6 +86,107 @@ describe('redis utils', () => {
       consoleErrorMock,
     };
   };
+
+  it('keeps entry admissions under the retention and size limits and protects concurrent updates', async () => {
+    const { redisModule, redisClient } = await setup();
+    const {
+      entryLifecycleStorage: journal,
+      entryLifecycleMaxRecords,
+      entryLifecycleMaxRecordBytes,
+      entryLifecycleRetentionMs,
+    } = redisModule;
+    const time = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(time + 100);
+    const record = '{"status":"admitted"}';
+    const updated = '{"status":"sent"}';
+    const key = 'tradejs:entry-lifecycle:v1:entry:entry-1';
+    const oversized = 'я'.repeat(entryLifecycleMaxRecordBytes / 2 + 1);
+
+    await expect(journal.create('entry-1', time, oversized)).rejects.toThrow(
+      'ENTRY_LIFECYCLE_RECORD_TOO_LARGE',
+    );
+    await expect(journal.compare('entry-1', record, oversized)).rejects.toThrow(
+      'ENTRY_LIFECYCLE_RECORD_TOO_LARGE',
+    );
+    expect(redisClient.eval).not.toHaveBeenCalled();
+
+    redisClient.eval.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    await expect(
+      journal.create('entry-1', time, record),
+    ).resolves.toBeUndefined();
+    expect(redisClient.eval).toHaveBeenLastCalledWith(
+      expect.stringContaining('ZPOPMIN'),
+      3,
+      'tradejs:entry-lifecycle:v1:admissions',
+      key,
+      'tradejs:entry-lifecycle:v1:evicted-through',
+      time + 100 - entryLifecycleRetentionMs,
+      entryLifecycleMaxRecords,
+      record,
+      time + entryLifecycleRetentionMs,
+      time,
+      'entry-1',
+      'tradejs:entry-lifecycle:v1:entry:',
+      entryLifecycleRetentionMs,
+    );
+    await expect(journal.create('entry-1', time, record)).rejects.toThrow(
+      'ENTRY_LIFECYCLE_ADMISSION_NOT_STORED',
+    );
+
+    redisClient.eval.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    await expect(journal.compare('entry-1', 'stale', updated)).resolves.toBe(
+      false,
+    );
+    await expect(journal.compare('entry-1', record, updated)).resolves.toBe(
+      true,
+    );
+    expect(redisClient.eval).toHaveBeenLastCalledWith(
+      expect.stringContaining('KEEPTTL'),
+      1,
+      key,
+      record,
+      updated,
+    );
+
+    redisClient.get.mockResolvedValueOnce(updated);
+    await expect(journal.get('entry-1')).resolves.toBe(updated);
+    expect(redisClient.get).toHaveBeenLastCalledWith(key);
+  });
+
+  it('reads entry admissions in bounded batches and reports capacity eviction', async () => {
+    const { redisModule, redisClient } = await setup();
+    const { entryLifecycleStorage: journal, entryLifecycleRetentionMs } =
+      redisModule;
+    const time = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(time);
+    redisClient.get
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(String(time - 500));
+    await expect(journal.evictedThrough()).resolves.toBeNull();
+    await expect(journal.evictedThrough()).resolves.toBe(time - 500);
+
+    const ids = Array.from({ length: 65 }, (_, i) => `entry-${i}`);
+    redisClient.zrangebyscore.mockResolvedValueOnce(ids);
+    redisClient.mget
+      .mockResolvedValueOnce(['{"id":"entry-0"}', ...Array(63).fill(null)])
+      .mockResolvedValueOnce(['{"id":"entry-64"}']);
+    const records = [];
+    for await (const row of journal.read(
+      time - 2 * entryLifecycleRetentionMs,
+      time,
+    ))
+      records.push(row);
+    expect(records).toEqual(['{"id":"entry-0"}', '{"id":"entry-64"}']);
+    expect(redisClient.zrangebyscore).toHaveBeenCalledWith(
+      'tradejs:entry-lifecycle:v1:admissions',
+      time - entryLifecycleRetentionMs,
+      `(${time}`,
+    );
+    expect(redisClient.mget.mock.calls[0]).toHaveLength(64);
+    expect(redisClient.mget.mock.calls[1]).toEqual([
+      'tradejs:entry-lifecycle:v1:entry:entry-64',
+    ]);
+  });
 
   it('keeps second factors durable and updates only the version read by the verifier', async () => {
     const { redisModule, redisClient } = await setup();

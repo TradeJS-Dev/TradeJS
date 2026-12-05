@@ -1,3 +1,4 @@
+import { entryLifecycleEnabled } from './diagnostics/entryLifecycle';
 import { intervalToMs } from '@tradejs/core/data';
 import {
   loadNewsContext,
@@ -315,6 +316,15 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       primaryIntervalMs != null &&
       backtestExecutionIntervalMs < primaryIntervalMs;
     const recordRuntimeJournal = shouldRecordRuntimeJournal({ env, config });
+    const entryLifecycleScope =
+      env !== 'BACKTEST' &&
+      env !== 'PARITY' &&
+      entryLifecycleEnabled() &&
+      userName &&
+      deploymentId &&
+      accountId
+        ? { userName, deploymentId, accountId, connectorName }
+        : undefined;
     const strategyManifest = resolveManifest(strategyName);
     const requestedPolicyProfileId =
       policyProfileId ??
@@ -968,6 +978,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         ml: pending.ml,
         ai: pending.ai,
         recordRuntimeJournal,
+        entryLifecycleScope,
         invokeStageHooks,
         notifyRuntimeError,
       });
@@ -1550,6 +1561,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         ml,
         ai,
         recordRuntimeJournal,
+        entryLifecycleScope,
         invokeStageHooks,
         notifyRuntimeError,
       });
@@ -1681,6 +1693,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             ml,
             ai,
             recordRuntimeJournal,
+            entryLifecycleScope,
             invokeStageHooks,
             notifyRuntimeError,
           });

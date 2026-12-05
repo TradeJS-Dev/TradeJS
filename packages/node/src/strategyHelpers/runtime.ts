@@ -9,6 +9,7 @@ import {
 } from '@tradejs/infra/ml';
 import {
   Connector,
+  Order,
   Direction,
   Signal,
   SignalAnalysis,
@@ -249,6 +250,8 @@ interface ExecuteEntryOrderParams {
   positionIntent?: 'open' | 'increase';
   leverage?: number;
   signal: Signal;
+  prepareEntrySubmission?: Order['prepareEntrySubmission'];
+  observeEntryOrder?: Order['observeEntryOrder'];
   beforePlaceOrder?: () => Promise<void>;
   recordRuntimeTrade?: boolean;
   executionLimits?: EntryExecutionLimits;
@@ -390,6 +393,8 @@ const executeEntryOrderInternal = async ({
   stopLossDistance,
   positionIntent = 'open',
   signal,
+  prepareEntrySubmission,
+  observeEntryOrder,
   beforePlaceOrder,
   recordRuntimeTrade = true,
   leverage,
@@ -483,6 +488,8 @@ const executeEntryOrderInternal = async ({
       : {}),
     orderId,
     signal,
+    ...(prepareEntrySubmission ? { prepareEntrySubmission } : {}),
+    ...(observeEntryOrder ? { observeEntryOrder } : {}),
     ...(rejectPortfolioSubmission
       ? { onRejected: rejectPortfolioSubmission }
       : {}),

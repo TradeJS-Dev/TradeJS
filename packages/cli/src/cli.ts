@@ -65,6 +65,7 @@ const scriptLoaders: Record<string, ScriptLoader> = {
   'runtime-feedback-notify': () => import('./scripts/runtimeFeedbackNotify'),
   'runtime-feedback-process': () => import('./scripts/runtimeFeedbackProcess'),
   'runtime-feedback-sync': () => import('./scripts/runtimeFeedbackSync'),
+  'entry-latency': () => import('./scripts/entryLatency'),
   'runtime-evidence': () => import('./scripts/runtimeEvidence'),
   'runtime-evidence-sync': () => import('./scripts/runtimeEvidenceSync'),
   'runtime-scorecard': () => import('./scripts/runtimeScorecard'),

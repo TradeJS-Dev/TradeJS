@@ -433,6 +433,34 @@ export type Direction = 'LONG' | 'SHORT';
 export type Trend = 'BULL' | 'BEAR';
 export type OrderPositionIntent = 'open' | 'increase';
 
+export interface EntrySubmissionReceipt {
+  sent(at: number): Promise<void>;
+  response(result: EntrySubmissionResponse): Promise<void>;
+}
+
+export interface EntrySubmissionResponse {
+  receivedAt: number;
+  exchangeTime?: number;
+  exchangeOrderId?: string;
+  code?: number;
+  status: 'accepted' | 'rejected' | 'unknown';
+}
+
+export interface EntryExecutionFill {
+  executionId: string;
+  exchangeOrderId: string;
+  exchangeTime: number | null;
+  receivedAt: number;
+  qty: number;
+  price: number;
+}
+
+export interface EntryExecutionPage {
+  /** True when every page and every relevant trade row could be read. */
+  complete: boolean;
+  fills: EntryExecutionFill[];
+}
+
 export type Order = {
   symbol: string;
   isLimit?: boolean;
@@ -444,6 +472,14 @@ export type Order = {
   leverage?: number;
   orderId?: string;
   signal?: Signal;
+  /** Persist the client order identity before calling the exchange. */
+  prepareEntrySubmission?: (
+    clientOrderId: string,
+    qty: number,
+  ) => Promise<EntrySubmissionReceipt>;
+  observeEntryOrder?: (
+    order: import('./portfolio').PortfolioOrderObservation,
+  ) => Promise<void>;
   /** Only an authoritative rejection; never call for a timeout or ambiguous response. */
   onRejected?: (retrying?: boolean) => Promise<void>;
   /** Await after preparation/quantity normalization, immediately before submission. */
@@ -644,6 +680,12 @@ export interface Connector {
   getOpenPositionPnl?: GetOpenPositionPnl;
   getClosedPnl?: GetClosedPnl;
   getEntryExecutions?: GetEntryExecutions;
+  getEntryExecutionFills?: (params: {
+    symbol: string;
+    clientOrderId: string;
+    startTime: number;
+    endTime: number;
+  }) => Promise<EntryExecutionPage>;
   /** Authoritative order status; null means unknown, never a rejection. */
   getEntryOrderObservation?: (params: {
     symbol: string;
