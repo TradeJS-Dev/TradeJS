@@ -62,6 +62,7 @@ interface OrdersDrawerPanelProps {
     label: string;
     value: OrderStatusFilter;
   }[];
+  finalFocusEl?: () => HTMLElement | null;
   onOpenChange: (open: boolean) => void;
 }
 
@@ -546,6 +547,7 @@ export const OrdersDrawerPanel = ({
   rowHeight = DEFAULT_ROW_HEIGHT,
   showStatusFilter = true,
   statusFilterOptions = orderStatusFilterOptions,
+  finalFocusEl,
   onOpenChange,
 }: OrdersDrawerPanelProps) => {
   const [statusFilter, setStatusFilter] = useState<OrderStatusFilter>('all');
@@ -566,6 +568,7 @@ export const OrdersDrawerPanel = ({
       size="xl"
       open={open}
       onOpenChange={(event) => onOpenChange(event.open)}
+      finalFocusEl={finalFocusEl}
     >
       <Portal>
         <Drawer.Backdrop />

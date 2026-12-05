@@ -1,11 +1,13 @@
 'use client';
 
 import { useActionConfirmation } from '#shared/ActionConfirmation';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Box,
   Button,
+  CloseButton,
+  Drawer,
   Flex,
   Menu,
   Portal,
@@ -85,6 +87,8 @@ export const RuntimeStrategyCard = ({
   const confirmAction = useActionConfirmation();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const actionsButton = useRef<HTMLButtonElement>(null);
   const [ordersScope, setOrdersScope] = useState<{
     sourceStrategy?: string;
   } | null>(null);
@@ -96,11 +100,13 @@ export const RuntimeStrategyCard = ({
     [strategy],
   );
   const { lastTrade, runtimeOrders } = viewModel;
+  const sourceStrategies = strategy.sourceStrategies ?? [];
   const selectedSource = ordersScope?.sourceStrategy;
   const deploymentPresentation = getDeploymentPresentation(
     strategy.deploymentId,
   );
   const strategyInstanceLabel = `${strategy.strategyName}, ${strategy.deploymentLabel}`;
+  const getActionsButton = () => actionsButton.current;
   const setControlState = async (controlState: 'active' | 'entries_paused') => {
     setControlSaving(true);
     try {
@@ -227,7 +233,12 @@ export const RuntimeStrategyCard = ({
 
           <Menu.Root positioning={{ placement: 'bottom-end' }}>
             <Menu.Trigger asChild>
-              <Button size="sm" variant="outline" flexShrink={0}>
+              <Button
+                ref={actionsButton}
+                size="sm"
+                variant="outline"
+                flexShrink={0}
+              >
                 Actions
               </Button>
             </Menu.Trigger>
@@ -261,6 +272,14 @@ export const RuntimeStrategyCard = ({
                   <Menu.Item value="orders" onClick={() => setOrdersScope({})}>
                     Orders
                   </Menu.Item>
+                  {sourceStrategies.length > 0 && (
+                    <Menu.Item
+                      value="source"
+                      onClick={() => setSourceOpen(true)}
+                    >
+                      Source
+                    </Menu.Item>
+                  )}
                   <Menu.Item value="stat" onClick={() => setStatsOpen(true)}>
                     Stat
                   </Menu.Item>
@@ -288,6 +307,7 @@ export const RuntimeStrategyCard = ({
             : runtimeOrders
         }
         rowHeight={RUNTIME_ORDER_ROW_HEIGHT}
+        finalFocusEl={getActionsButton}
         onOpenChange={(open) => {
           if (!open) setOrdersScope(null);
         }}
@@ -322,6 +342,76 @@ export const RuntimeStrategyCard = ({
         onOpenChange={setRevisionsOpen}
       />
 
+      <Drawer.Root
+        size={{ base: 'full', md: 'lg' }}
+        open={sourceOpen}
+        onOpenChange={({ open }) => setSourceOpen(open)}
+        finalFocusEl={getActionsButton}
+        lazyMount
+        unmountOnExit
+      >
+        <Portal>
+          <Drawer.Backdrop />
+          <Drawer.Positioner>
+            <Drawer.Content bg="bg.subtle">
+              <Drawer.Header>
+                <Drawer.Title>
+                  {strategyInstanceLabel} source strategies
+                </Drawer.Title>
+                <Drawer.CloseTrigger asChild>
+                  <CloseButton size="sm" aria-label="Close source strategies" />
+                </Drawer.CloseTrigger>
+              </Drawer.Header>
+              <Drawer.Body overflow="auto">
+                <Table.Root size="sm" aria-label="Source strategies">
+                  <Table.Header>
+                    <Table.Row>
+                      <Table.ColumnHeader>Source strategy</Table.ColumnHeader>
+                      <Table.ColumnHeader textAlign="end">
+                        Trades
+                      </Table.ColumnHeader>
+                      <Table.ColumnHeader textAlign="end">
+                        Active
+                      </Table.ColumnHeader>
+                      <Table.ColumnHeader textAlign="end">
+                        Realized P&L
+                      </Table.ColumnHeader>
+                    </Table.Row>
+                  </Table.Header>
+                  <Table.Body>
+                    {sourceStrategies.map(
+                      ({ name, trades, active, closedPnl }) => (
+                        <Table.Row key={name}>
+                          <Table.Cell>
+                            <Button
+                              size="xs"
+                              variant="plain"
+                              px={0}
+                              color="teal.fg"
+                              onClick={() => {
+                                setSourceOpen(false);
+                                setOrdersScope({ sourceStrategy: name });
+                              }}
+                            >
+                              {name}
+                            </Button>
+                          </Table.Cell>
+                          <Table.Cell textAlign="end">{trades}</Table.Cell>
+                          <Table.Cell textAlign="end">{active}</Table.Cell>
+                          <Table.Cell textAlign="end" whiteSpace="nowrap">
+                            {formatUsdt(closedPnl, { signed: true })}
+                          </Table.Cell>
+                        </Table.Row>
+                      ),
+                    )}
+                  </Table.Body>
+                </Table.Root>
+              </Drawer.Body>
+            </Drawer.Content>
+          </Drawer.Positioner>
+        </Portal>
+      </Drawer.Root>
+
       <RuntimeStrategyChart
         orderLog={strategy.orderLog}
         revisionChanges={strategy.revisionChanges}
@@ -352,47 +442,6 @@ export const RuntimeStrategyCard = ({
           title="Max Loss Streak"
         />
       </SimpleGrid>
-
-      {!!strategy.sourceStrategies?.length && (
-        <Box px={4} pb={4}>
-          <Table.Root size="sm" aria-label="Source strategies">
-            <Table.Header>
-              <Table.Row>
-                <Table.ColumnHeader>Source strategy</Table.ColumnHeader>
-                <Table.ColumnHeader textAlign="end">Trades</Table.ColumnHeader>
-                <Table.ColumnHeader textAlign="end">Active</Table.ColumnHeader>
-                <Table.ColumnHeader textAlign="end">
-                  Realized P&L
-                </Table.ColumnHeader>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {strategy.sourceStrategies.map(
-                ({ name, trades, active, closedPnl }) => (
-                  <Table.Row key={name}>
-                    <Table.Cell>
-                      <Button
-                        size="xs"
-                        variant="plain"
-                        px={0}
-                        color="teal.fg"
-                        onClick={() => setOrdersScope({ sourceStrategy: name })}
-                      >
-                        {name}
-                      </Button>
-                    </Table.Cell>
-                    <Table.Cell textAlign="end">{trades}</Table.Cell>
-                    <Table.Cell textAlign="end">{active}</Table.Cell>
-                    <Table.Cell textAlign="end">
-                      {formatUsdt(closedPnl, { signed: true })}
-                    </Table.Cell>
-                  </Table.Row>
-                ),
-              )}
-            </Table.Body>
-          </Table.Root>
-        </Box>
-      )}
     </Box>
   );
 };

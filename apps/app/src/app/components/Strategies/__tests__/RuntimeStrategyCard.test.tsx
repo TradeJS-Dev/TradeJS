@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { RuntimeStrategyView } from '@tradejs/types';
 import { RuntimeStrategyCard } from '../RuntimeStrategyCard';
 
@@ -35,6 +35,23 @@ jest.mock('@chakra-ui/react', () => {
     Badge: passthrough,
     Box: passthrough,
     Button,
+    CloseButton: Button,
+    Drawer: {
+      Root: ({
+        children,
+        open,
+      }: {
+        children?: React.ReactNode;
+        open: boolean;
+      }) => (open ? <div role="dialog">{children}</div> : null),
+      Backdrop: passthrough,
+      Positioner: passthrough,
+      Content: passthrough,
+      Header: passthrough,
+      Title: passthrough,
+      CloseTrigger: passthrough,
+      Body: passthrough,
+    },
     Flex: passthrough,
     Menu: {
       Root: passthrough,
@@ -181,7 +198,7 @@ describe('RuntimeStrategyCard', () => {
     ).toBeNull();
   });
 
-  it('shows source strategy totals and opens only that strategy’s orders', () => {
+  it('shows source strategy totals in a drawer and opens only that strategy’s orders', () => {
     const portfolio = {
       ...strategy,
       sourceStrategies: [
@@ -212,10 +229,19 @@ describe('RuntimeStrategyCard', () => {
     );
 
     expect(
-      screen.getByRole('table', { name: 'Source strategies' }),
-    ).toBeTruthy();
-    expect(screen.getByText('3 USDT')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'TradingPatterns' }));
+      screen.queryByRole('table', { name: 'Source strategies' }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Source' }));
+    const table = within(screen.getByRole('dialog')).getByRole('table', {
+      name: 'Source strategies',
+    });
+    expect(within(table).getByText('3 USDT')).toBeTruthy();
+    fireEvent.click(
+      within(table).getByRole('button', { name: 'TradingPatterns' }),
+    );
+    expect(
+      screen.queryByRole('table', { name: 'Source strategies' }),
+    ).toBeNull();
     expect(screen.getByText('BTCUSDT')).toBeTruthy();
     expect(screen.queryByText('ETHUSDT')).toBeNull();
 
