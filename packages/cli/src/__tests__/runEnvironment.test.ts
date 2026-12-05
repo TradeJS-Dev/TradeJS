@@ -122,6 +122,50 @@ describe('prepareRunEnvironment', () => {
     }));
   });
 
+  it('uses the verified fixed historical cohort instead of the latest ticker cache', async () => {
+    const start = Date.UTC(2026, 8, 1);
+    const end = start + 86_400_000;
+    const base = {
+      connector: 'ByBit',
+      userName: 'root',
+      interval: '15' as const,
+      projectRoot: '/repo',
+      startTime: start,
+      endTime: end,
+      cacheOnly: true,
+      requireMarketCoverage: true,
+    };
+    await expect(prepareRunEnvironment(base)).rejects.toThrow(
+      'require --marketCoverage',
+    );
+    const result = await prepareRunEnvironment({
+      ...base,
+      coverage: {
+        strategy: 'Example',
+        intervals: ['15'],
+        report: {
+          version: 1,
+          provider: 'bybit',
+          strategy: 'Example',
+          window: { start, end },
+          warmupDays: 60,
+          intervals: [15],
+          symbols: [
+            { symbol: 'OLDUSDT', eligible: [{ start, end }] },
+            {
+              symbol: 'NEWUSDT',
+              eligible: [{ start: start + 3_600_000, end }],
+            },
+          ],
+        },
+      },
+    });
+    expect(result?.tickers).toEqual(['OLDUSDT']);
+    expect(result?.window.end).toBe(end - 1);
+    expect(mockRedisGetData).not.toHaveBeenCalled();
+    expect(mockGetTickers).not.toHaveBeenCalled();
+  });
+
   it('keeps lower timeframe execution history updates disabled', async () => {
     const instrument = {
       symbol: 'ETHUSDT',

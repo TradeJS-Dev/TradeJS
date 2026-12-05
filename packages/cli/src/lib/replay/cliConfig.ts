@@ -44,6 +44,10 @@ args.example(
   'Replay active runtime strategies on historical data',
 );
 
+args.option(
+  ['k', 'marketCoverage'],
+  'Require a Bybit market coverage report for the entire run window',
+);
 args.option(['t', 'tickers'], 'Selected tickers');
 args.option(['e', 'exclude'], 'Exclude tickers from replay');
 args.option(['l', 'tickersLimit'], 'Tickers limit');

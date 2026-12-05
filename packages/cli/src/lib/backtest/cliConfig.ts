@@ -76,6 +76,10 @@ args.example(
   'Run tests on uploaded data for 400 tickers',
 );
 
+args.option(
+  ['k', 'marketCoverage'],
+  'Require a Bybit market coverage report for the entire run window',
+);
 args.option(['t', 'tickers'], 'Selected tickers');
 args.option(
   ['J', 'executionCosts'],

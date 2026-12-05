@@ -769,6 +769,7 @@ export const canRunTestsInSharedCandleLoop = (tests: Test[]): boolean => {
       test.strategyName === first.strategyName &&
       test.options?.start === firstStart &&
       test.options?.end === firstEnd &&
+      test.options?.preloadStart === first.options?.preloadStart &&
       Boolean(test.ml) === Boolean(first.ml) &&
       Boolean(test.ai) === Boolean(first.ai) &&
       Boolean(test.fast) === Boolean(first.fast) &&
@@ -784,7 +785,7 @@ export const testing: TestingBox = async (test) => {
   const {
     userName,
     symbol,
-    options: { start, end },
+    options: { start, end, preloadStart: requestedPreloadStart },
     name,
     strategyName,
     connectorName,
@@ -798,7 +799,7 @@ export const testing: TestingBox = async (test) => {
     throw new Error('no start');
   }
   // TODO: Add explicit end validation (and consistent error handling) similar to start validation.
-  const preloadStart = getBacktestPreloadStart(start);
+  const preloadStart = requestedPreloadStart ?? getBacktestPreloadStart(start);
 
   const progress = createBacktestProgress({
     testName: name,
@@ -900,7 +901,7 @@ export const testingGroupInSharedCandleLoop = async (
   const {
     userName,
     symbol,
-    options: { start, end },
+    options: { start, end, preloadStart: requestedPreloadStart },
     strategyName,
     connectorName,
     universe = 'crypto',
@@ -914,7 +915,7 @@ export const testingGroupInSharedCandleLoop = async (
     throw new Error('no start');
   }
 
-  const preloadStart = getBacktestPreloadStart(start);
+  const preloadStart = requestedPreloadStart ?? getBacktestPreloadStart(start);
   const progress = createBacktestProgress({
     testName: first.name,
     symbol,

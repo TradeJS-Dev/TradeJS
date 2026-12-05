@@ -644,6 +644,50 @@ describe('timescale candle helpers', () => {
     ).toBeLessThan(sqlCalls.findIndex((sql) => sql.includes('unnest')));
   });
 
+  it('reads exact coverage runs for one contract through the last closed candle', async () => {
+    const start = Date.UTC(2026, 8, 1);
+    const step = 15 * 60_000;
+    jest.spyOn(Date, 'now').mockReturnValue(start + 3 * step + 1_000);
+    const rows = [
+      { start, end: start + step },
+      { start: start + 2 * step, end: start + 3 * step },
+    ];
+    const query = jest.fn().mockResolvedValue({ rows });
+    const release = jest.fn();
+    jest.doMock('pg', () => ({
+      Pool: jest.fn().mockImplementation(() => ({
+        connect: jest.fn().mockResolvedValue({ query, release }),
+      })),
+    }));
+    const { readCandleCoverageRuns } = await import(
+      '@tradejs/infra/timescale/candles'
+    );
+
+    await expect(
+      readCandleCoverageRuns(
+        ' ByBit ',
+        ' testusdt ',
+        15,
+        start + 1,
+        start + 4 * step,
+      ),
+    ).resolves.toEqual(rows);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'WHERE provider = $1 AND symbol = $2 AND interval = $3',
+      ),
+      [
+        'bybit',
+        'TESTUSDT',
+        15,
+        new Date(start),
+        new Date(start + 3 * step),
+        step,
+      ],
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('stores and reads derivatives backfill coverage markers', async () => {
     const query = jest.fn(async (sql: string) => {
       if (sql.includes('FROM derivatives_backfill_coverage')) {

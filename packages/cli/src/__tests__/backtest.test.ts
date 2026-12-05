@@ -524,7 +524,7 @@ describe('backtest script helpers', () => {
       expect.objectContaining({
         interval: '15',
         executionCosts: costs,
-        options: { start: 100, end: 200 },
+        options: { start: 100, end: 200, preloadStart: 50 },
         timeoutMs: 600_000,
         strategyConfig: {
           MA_FAST: 10,

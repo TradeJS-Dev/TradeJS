@@ -36,6 +36,10 @@ import {
   loadBtcReferenceConnectors,
   updateMarketHistoryWithBtcReferences,
 } from './marketData/historyPrepare';
+import {
+  selectCoveredBybitTickers,
+  type readBybitCoverageReport,
+} from './marketData/bybitCoverageSelection';
 import { loadRunTickers } from './tickerUniverseCache';
 
 export type ResolvedWindow = {
@@ -216,6 +220,8 @@ export const prepareRunEnvironment = async ({
   assetClasses,
   deployment,
   closedIntervalMs,
+  requireMarketCoverage,
+  coverage,
 }: {
   connector: unknown;
   userName: string;
@@ -235,11 +241,51 @@ export const prepareRunEnvironment = async ({
   assetClasses?: AssetClass[];
   deployment?: RuntimeDeployment | null;
   closedIntervalMs?: number;
+  requireMarketCoverage?: boolean;
+  coverage?: {
+    report: Awaited<ReturnType<typeof readBybitCoverageReport>>;
+    strategy?: string;
+    intervals: readonly Interval[];
+  };
 }): Promise<PreparedRunEnvironment | null> => {
   const connectorName = await resolveRunConnectorName({
     value: connector,
     projectRoot,
   });
+  const window = resolveTimeWindow({
+    days,
+    startTime,
+    endTime,
+    defaultStartMs:
+      coverage?.report.window.start ?? getTimestamp(BACKTEST_DEFAULT_DAYS),
+    defaultEndMs: coverage?.report.window.end ?? getTimestamp(),
+    closedIntervalMs,
+  });
+  // Legacy execution uses an inclusive end. Coverage reports use [start, end).
+  if (coverage && !closedIntervalMs) window.end--;
+  const bybitCrypto =
+    connectorName.toLowerCase() === 'bybit' && universe === 'crypto';
+  if (coverage && (!bybitCrypto || exclude || tickersLimit != null)) {
+    throw new Error(
+      '--marketCoverage requires Bybit crypto and does not support --exclude or --tickersLimit',
+    );
+  }
+  if (bybitCrypto && requireMarketCoverage && !coverage) {
+    throw new Error(
+      'Bybit historical runs require --marketCoverage or explicit --tickers. Run bybit:market-coverage first.',
+    );
+  }
+  const picked = coverage
+    ? selectCoveredBybitTickers(
+        coverage.report,
+        coverage.strategy,
+        { start: window.start, end: window.end + 1 },
+        coverage.intervals.map((value) =>
+          value === 'D' ? 1440 : Number(value),
+        ),
+        typeof tickers === 'string' ? tickers : undefined,
+      )
+    : undefined;
   const connectorFactory = await getConnectorCreatorByName(
     connectorName,
     projectRoot,
@@ -260,22 +306,24 @@ export const prepareRunEnvironment = async ({
       : typeof tickersLimit === 'string' && tickersLimit.trim()
         ? Number(tickersLimit)
         : undefined;
-  const loadedTickers = await timeOperation('tickers load', () =>
-    loadRunTickers({
-      connector: marketConnector,
-      connectorName,
-      userName,
-      include: typeof tickers === 'string' ? tickers : undefined,
-      exclude: typeof exclude === 'string' ? exclude : undefined,
-      limit: Number.isFinite(resolvedTickersLimit)
-        ? resolvedTickersLimit
-        : undefined,
-      cacheOnly: Boolean(cacheOnly),
-      universe,
-      accountId,
-      assetClasses,
-    }),
-  );
+  const loadedTickers =
+    picked ??
+    (await timeOperation('tickers load', () =>
+      loadRunTickers({
+        connector: marketConnector,
+        connectorName,
+        userName,
+        include: typeof tickers === 'string' ? tickers : undefined,
+        exclude: typeof exclude === 'string' ? exclude : undefined,
+        limit: Number.isFinite(resolvedTickersLimit)
+          ? resolvedTickersLimit
+          : undefined,
+        cacheOnly: Boolean(cacheOnly),
+        universe,
+        accountId,
+        assetClasses,
+      }),
+    ));
 
   if (!loadedTickers.length) {
     throw new Error(
@@ -305,17 +353,9 @@ export const prepareRunEnvironment = async ({
     ]),
   );
 
-  const window = resolveTimeWindow({
-    days,
-    startTime,
-    endTime,
-    defaultStartMs: getTimestamp(BACKTEST_DEFAULT_DAYS),
-    defaultEndMs: getTimestamp(),
-    closedIntervalMs,
-  });
   const preloadStart = getBacktestPreloadStart(
     window.start,
-    BACKTEST_PRELOAD_DAYS,
+    coverage?.report.warmupDays ?? BACKTEST_PRELOAD_DAYS,
   );
 
   if (!cacheOnly) {

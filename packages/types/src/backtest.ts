@@ -217,7 +217,9 @@ export interface StrategyCreator {
   detectorNoSignalSkipReason?: string;
 }
 
-export type TestingOptions = Pick<KlineRequest, 'start' | 'end'>;
+export type TestingOptions = Pick<KlineRequest, 'start' | 'end'> & {
+  preloadStart?: number;
+};
 
 export interface BacktestRunConfig {
   strategyName: string;

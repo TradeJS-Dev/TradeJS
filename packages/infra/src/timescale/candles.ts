@@ -446,3 +446,40 @@ export async function getReferenceCandlePrices(
   );
   return result.rows;
 }
+
+/** Exact runs of aligned, closed candles, represented as half-open time ranges. */
+export async function readCandleCoverageRuns(
+  provider: string,
+  symbol: string,
+  interval: number,
+  start: number,
+  end: number,
+): Promise<{ start: number; end: number }[]> {
+  const step = interval * 60_000;
+  const { rows } = await queryMarketContext<{ start: number; end: number }>(
+    `WITH aligned AS (
+       SELECT (extract(epoch FROM ts) * 1000)::bigint AS ms
+       FROM candles
+       WHERE provider = $1 AND symbol = $2 AND interval = $3
+         AND ts >= $4 AND ts < $5
+         AND mod(extract(epoch FROM ts) * 1000, $6::numeric) = 0
+     ), runs AS (
+       SELECT ms, ms - row_number() OVER (ORDER BY ms) * $6::bigint AS run
+       FROM aligned
+     )
+     SELECT min(ms)::double precision AS start,
+            (max(ms) + $6::bigint)::double precision AS "end"
+     FROM runs GROUP BY run ORDER BY start`,
+    [
+      normalizeCandleProvider(provider),
+      normalizeCandleSymbol(symbol),
+      interval,
+      new Date(Math.floor(start / step) * step),
+      new Date(
+        Math.min(Math.ceil(end / step), Math.floor(Date.now() / step)) * step,
+      ),
+      step,
+    ],
+  );
+  return rows;
+}

@@ -1,3 +1,4 @@
+import { readBybitCoverageReport } from '../lib/marketData/bybitCoverageSelection';
 import { resolveHistoricalReplayIntervals } from '../lib/replay/historicalSignalsReplayPreparation';
 import chalk from 'chalk';
 import { TTL_1M } from '@tradejs/core/constants';
@@ -273,6 +274,10 @@ const finishReplay = async ({
 export const replayBacktest = async () => {
   resetRunState();
   if (replayFlags.portfolioSnapshot || replayFlags.portfolioOutput) {
+    if (replayFlags.marketCoverage)
+      throw new Error(
+        '--marketCoverage applies to historical replay without a portfolio snapshot',
+      );
     if (
       !replayFlags.cacheOnly ||
       !replayFlags.portfolioSnapshot ||
@@ -379,6 +384,27 @@ export const replayBacktest = async () => {
         deploymentId: replayDeploymentId,
       });
   const { deployment } = replayComposition;
+  const coverage =
+    typeof replayFlags.marketCoverage === 'string'
+      ? await readBybitCoverageReport(replayFlags.marketCoverage)
+      : undefined;
+  if (coverage) {
+    const target = replayComposition.strategies.find(
+      ({ strategyName }) => strategyName === coverage.strategy,
+    );
+    if (
+      !target ||
+      coverage.deployment?.id !== deployment.id ||
+      coverage.deployment.strategyRevision !== target.strategyRevision ||
+      coverage.deployment.deploymentCompositionId !==
+        target.deploymentCompositionId
+    ) {
+      throw new Error(
+        'Bybit coverage report must bind the replay strategy and original deployment revision',
+      );
+    }
+    replayComposition.strategies = [target];
+  }
   const maxLossValue = (() => {
     if (replayFlags.maxLossValue == null || replayFlags.maxLossValue === '') {
       return null;
@@ -436,7 +462,7 @@ export const replayBacktest = async () => {
   if (!replayStrategies.length) {
     throw new Error(`No enabled strategies in deployment ${deployment.id}`);
   }
-  resolveHistoricalReplayIntervals(
+  const requiredReplayIntervals = resolveHistoricalReplayIntervals(
     replayInterval,
     replayStrategies.map(({ strategyConfig }) => strategyConfig.INTERVAL),
   );
@@ -456,6 +482,8 @@ export const replayBacktest = async () => {
     replayFlags.days == null &&
     replayFlags.startTime == null &&
     replayFlags.endTime == null;
+  if (useAllData && coverage)
+    throw new Error('--marketCoverage requires a bounded replay window');
   let candleCoverage:
     | {
         symbolsRequested: number;
@@ -485,9 +513,18 @@ export const replayBacktest = async () => {
     userName: replayUserName,
     tickers:
       replayFlags.tickers ??
-      allDataTickers?.join(',') ??
-      replaySelection?.tickers?.join(',') ??
-      deployment.tickers?.join(','),
+      (!coverage
+        ? allDataTickers?.join(',') ??
+          replaySelection?.tickers?.join(',') ??
+          deployment.tickers?.join(',')
+        : undefined),
+    requireMarketCoverage:
+      !isReplayUpdateOnlyRun && !evidenceMetadata && !replayFlags.tickers,
+    coverage: coverage && {
+      report: coverage,
+      strategy: coverage.strategy,
+      intervals: requiredReplayIntervals,
+    },
     exclude: replayFlags.exclude,
     tickersLimit: replayFlags.tickersLimit,
     showTickersList: replayFlags.showTickersList,

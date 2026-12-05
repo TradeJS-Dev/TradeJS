@@ -136,6 +136,10 @@ jest.mock('../strategyHelpers/coinMarketCapContext', () => ({
   enrichSignalWithCoinMarketCapContext: jest.fn(async () => false),
 }));
 
+jest.mock('../strategyHelpers/referenceMarkets', () => ({
+  enrichSignalWithReferenceMarkets: jest.fn(async () => false),
+}));
+
 jest.mock('../strategyHelpers/hyperliquidWhaleContext', () => ({
   enrichSignalWithHyperliquidWhaleContext: jest.fn(async () => false),
 }));
@@ -356,6 +360,28 @@ describe('testing backtest flow', () => {
     expect(exitCallOrder[0]).toBeLessThan(signalCallOrder[0]);
     expect(signalCallOrder[0]).toBeLessThan(exitCallOrder[1]);
     expect(exitCallOrder[1]).toBeLessThan(signalCallOrder[1]);
+  });
+
+  it('loads the checked warmup boundary and keeps different warmups in separate candle loops', async () => {
+    const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
+    mockByBitConnector.kline.mockResolvedValue(data);
+    mockBinanceConnector.kline.mockResolvedValue(data);
+    mockCoinbaseConnector.kline.mockResolvedValue(data);
+    mockStrategy.mockResolvedValue('HOLD');
+    const first = createTest({ name: 'ETH_suite_1' });
+    const second = createTest({ name: 'ETH_suite_2' });
+
+    await testingGroupInSharedCandleLoop([
+      { ...first, options: { ...first.options, preloadStart: 1_000_000 } },
+      { ...second, options: { ...second.options, preloadStart: 1_000_050 } },
+    ]);
+
+    expect(mockByBitConnector.kline).toHaveBeenCalledWith(
+      expect.objectContaining({ start: 1_000_000 }),
+    );
+    expect(mockByBitConnector.kline).toHaveBeenCalledWith(
+      expect.objectContaining({ start: 1_000_050 }),
+    );
   });
 
   it('does not reuse mutable preload arrays between configs for the same symbol', async () => {

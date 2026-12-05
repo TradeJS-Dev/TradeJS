@@ -97,3 +97,8 @@ export {
 } from './marketData/providers';
 
 export default { connectorEntries };
+export {
+  fetchBybitMarketSnapshot,
+  type BybitMarketSnapshot,
+  type BybitMarketInstrument,
+} from './ByBit/marketSnapshot';

@@ -10,8 +10,11 @@ import {
   parseBacktestExecutionCosts,
   assertStrategyExecutionIsolation,
 } from '@tradejs/core/backtest';
-import { BACKTEST_PRELOAD_DAYS, TTL_1M } from '@tradejs/core/constants';
-import { formatUnix } from '@tradejs/core/time';
+import {
+  BACKTEST_LOWER_TIMEFRAME_EXECUTION_ENABLED,
+  TTL_1M,
+} from '@tradejs/core/constants';
+import { formatUnix, getBacktestPreloadStart } from '@tradejs/core/time';
 import {
   readCachedBacktestArtifacts,
   writePersistedBacktestOrderLog,
@@ -30,10 +33,12 @@ import {
   TestWorkerResult,
 } from '@tradejs/types';
 import { createTable, createTimestamp, formatDuration } from '../runFormatting';
+import { readBybitCoverageReport } from '../marketData/bybitCoverageSelection';
 import { prepareMarketContextForRun } from '../marketContextPrepare';
 import {
   loadReplayStrategies as loadReplayStrategiesShared,
   prepareRunEnvironment as prepareRunEnvironmentShared,
+  resolveBacktestExecutionPreloadInterval,
   type PreparedRunEnvironment,
   type ResolvedWindow,
 } from '../runEnvironment';
@@ -370,13 +375,28 @@ export const prepareRunEnvironment = async (
         (strategy) => strategy.strategyName === strategyName,
       )
     : undefined;
+  const coverage =
+    typeof flags.marketCoverage === 'string'
+      ? await readBybitCoverageReport(flags.marketCoverage)
+      : undefined;
+  const executionInterval =
+    BACKTEST_LOWER_TIMEFRAME_EXECUTION_ENABLED &&
+    resolveBacktestExecutionPreloadInterval(interval);
   const preparedRun = await prepareRunEnvironmentShared({
     connector: deployment?.connectorName ?? flags.connector,
     userName,
     tickers:
       flags.tickers ||
-      runtimeStrategy?.selection?.tickers?.join(',') ||
-      deployment?.tickers?.join(','),
+      (!coverage &&
+        (runtimeStrategy?.selection?.tickers?.join(',') ||
+          deployment?.tickers?.join(','))) ||
+      undefined,
+    requireMarketCoverage: !isUpdateOnlyRun && !flags.tickers,
+    coverage: coverage && {
+      report: coverage,
+      strategy: strategyName,
+      intervals: executionInterval ? [interval, executionInterval] : [interval],
+    },
     exclude: flags.exclude,
     tickersLimit: flags.tickersLimit,
     showTickersList: flags.showTickersList,
@@ -452,6 +472,9 @@ export const buildPreparedTestSuite = async ({
       options: {
         start: window.start,
         end: window.end,
+        ...(preloadStart === getBacktestPreloadStart(window.start)
+          ? {}
+          : { preloadStart }),
       },
       ml: mlEnabled,
       ai: aiEnabled,
@@ -529,7 +552,7 @@ const buildRunIntroLines = ({
   );
   lines.push(
     chalk.gray(
-      `preload: ${formatUnix(preloadStart)} -> ${formatUnix(window.end)} (${BACKTEST_PRELOAD_DAYS}d preload)`,
+      `preload: ${formatUnix(preloadStart)} -> ${formatUnix(window.end)} (${formatWindowDays(preloadStart, window.start)}d preload)`,
     ),
   );
   return lines;
