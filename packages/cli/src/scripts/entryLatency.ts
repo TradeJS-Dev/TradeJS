@@ -1,15 +1,6 @@
 import { parseArgs } from 'node:util';
-import {
-  buildEntryLifecycleReport,
-  readEntryLifecycles,
-  type EntryLifecycle,
-} from '@tradejs/node/diagnostics';
-import {
-  entryLifecycleMaxRecordBytes,
-  entryLifecycleMaxRecords,
-  entryLifecycleRetentionMs,
-  entryLifecycleStorage,
-} from '@tradejs/infra/redis';
+import { readEntryLatencyReport } from '@tradejs/node/diagnostics';
+import { entryLifecycleRetentionMs } from '@tradejs/infra/redis';
 
 const usage =
   'tradejs entry-latency --strategy <name> --deployment <id> [--user root] [--account <id>] [--hours 24] [--rows]';
@@ -46,43 +37,22 @@ export async function main() {
   }
   const endTime = Date.now();
   const startTime = endTime - hours * 3_600_000;
-  const entries: EntryLifecycle[] = [];
-  for await (const entry of readEntryLifecycles(
-    { userName, deploymentId },
+  const { report, capacityEvictedThrough } = await readEntryLatencyReport({
+    userName,
+    deploymentId,
+    strategy,
+    accountId: values.account || undefined,
     startTime,
     endTime,
-  )) {
-    if (
-      entry.strategy === strategy &&
-      (!values.account || entry.accountId === values.account)
-    )
-      entries.push(entry);
-  }
-  const capacityEvictedThrough = await entryLifecycleStorage.evictedThrough();
-  const { counts, latencyMs, rows } = buildEntryLifecycleReport(entries);
+  });
+  const { rows, ...summary } = report;
   console.log(
     JSON.stringify(
       {
-        schema: 'tradejs-entry-latency/v1',
+        ...summary,
         userName,
-        deploymentId,
-        strategy,
         accountId: values.account ?? null,
-        admissionWindow: { startTime, endTime },
-        coverage: {
-          scope: 'retained_admissions_only',
-          capacityEvictedThrough,
-          windowMayHaveCapacityEvictions:
-            capacityEvictedThrough !== null &&
-            capacityEvictedThrough >= startTime,
-        },
-        storageLimits: {
-          retentionMs: entryLifecycleRetentionMs,
-          maxRecords: entryLifecycleMaxRecords,
-          maxRecordBytes: entryLifecycleMaxRecordBytes,
-        },
-        counts,
-        latencyMs,
+        coverage: { ...summary.coverage, capacityEvictedThrough },
         ...(values.rows ? { rows } : {}),
       },
       null,

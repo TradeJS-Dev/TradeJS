@@ -24,6 +24,7 @@ import {
   readMcpBacktestResult,
   readMcpChart,
   readMcpDeployments,
+  readMcpEntryLatency,
   readMcpEvaluationStats,
   readMcpJob,
   readMcpJobLogs,
@@ -407,6 +408,19 @@ export const createTradejsMcpServer = (principal: McpPrincipal) => {
       requireRuntimeWindow(args);
       return readMcpRuntimePage(principal.userName, 'orders', args);
     },
+  );
+  tool(
+    'runtime_get_entry_latency',
+    'Summarize retained admissions, orders, outcomes and entry latency by strategy, deployment and account. Use a UTC epoch millisecond admission window [startTime,endTime) of up to 30 days. Empty results do not prove inactivity.',
+    ['runtime:read'],
+    {
+      deploymentId: identifier,
+      accountId: identifier,
+      strategy: identifier,
+      startTime: timestamp,
+      endTime: timestamp,
+    },
+    async (args) => readMcpEntryLatency(principal.userName, args),
   );
   tool(
     'runtime_get_signal',

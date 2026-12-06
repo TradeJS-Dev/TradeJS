@@ -14,6 +14,7 @@ import { getRuntimeDeploymentHeartbeat } from '@tradejs/infra/runtimeHeartbeats'
 import { getTradingAccount } from '@tradejs/infra/tradingAccounts';
 import { getRuntimeStorageDayKey } from '@tradejs/core/time';
 import type { Interval, MarketUniverse } from '@tradejs/types';
+import { readEntryLatencyReport } from './diagnostics/entryLifecycle';
 import { ensureIndicatorPluginsLoaded } from './registry';
 import { getConnectorCreatorByProvider } from './connectors';
 import {
@@ -203,6 +204,25 @@ export const requireMcpDeployment = async (
   const deployment = deployments.find((row) => row.id === deploymentId);
   if (!deployment) throw new Error('Deployment unavailable for this user');
   return deployment;
+};
+
+export const readMcpEntryLatency = async (
+  userName: string,
+  request: {
+    deploymentId: string;
+    accountId: string;
+    strategy: string;
+    startTime: number;
+    endTime: number;
+  },
+) => {
+  const deployment = await requireMcpDeployment(userName, request.deploymentId);
+  if (deployment.accountId !== request.accountId)
+    throw new Error('Account unavailable for this deployment');
+
+  const { report } = await readEntryLatencyReport({ ...request, userName });
+  const { rows: _rows, ...summary } = report;
+  return summary;
 };
 
 export const readMcpStrategies = async (

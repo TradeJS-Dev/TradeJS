@@ -5,9 +5,11 @@ import {
   readMcpBacktestResult,
   readMcpSignal,
   readMcpDeployments,
+  readMcpEntryLatency,
   readMcpStrategies,
   redactMcpData,
 } from '../mcp';
+import type { EntryLifecycle } from '../diagnostics/entryLifecycle';
 const mockConnector = jest.fn();
 const mockIndicators = jest.fn();
 const mockStorage = new Map<string, unknown>();
@@ -17,6 +19,9 @@ const mockHash = jest.fn();
 const mockField = jest.fn();
 const mockAccount = jest.fn();
 const mockStrategies = jest.fn();
+const entryRetentionMs = 30 * 86_400_000;
+const mockReadEntryRows = jest.fn();
+const mockEntryEvictedThrough = jest.fn();
 jest.mock('@tradejs/core/indicators', () => ({
   createIndicators: (...args: unknown[]) => mockIndicators(...args),
 }));
@@ -41,6 +46,13 @@ jest.mock('@tradejs/infra/tradingAccounts', () => ({
   getTradingAccount: (...args: unknown[]) => mockAccount(...args),
 }));
 jest.mock('@tradejs/infra/redis', () => ({
+  entryLifecycleRetentionMs: 30 * 86_400_000,
+  entryLifecycleMaxRecords: 4096,
+  entryLifecycleMaxRecordBytes: 16384,
+  entryLifecycleStorage: {
+    read: (...args: unknown[]) => mockReadEntryRows(...args),
+    evictedThrough: (...args: unknown[]) => mockEntryEvictedThrough(...args),
+  },
   getDataStrict: (...args: unknown[]) => mockRead(...args),
   getHashJsonField: (...args: unknown[]) => mockField(...args),
   scanDataKeys: (...args: unknown[]) => mockScan(...args),
@@ -90,6 +102,111 @@ test('only account-bound deployments are visible', async () => {
     }),
   ).rejects.toThrow('Deployment unavailable');
 });
+test('entry latency summarizes only the requested account, deployment, strategy and user', async () => {
+  const endTime = Date.now();
+  const startTime = endTime - 10_000;
+  const filters = {
+    deploymentId: 'production',
+    accountId: 'account',
+    strategy: 'DoubleTap',
+    startTime,
+    endTime,
+  };
+  const entry: EntryLifecycle = {
+    userName: 'alice',
+    deploymentId: filters.deploymentId,
+    accountId: filters.accountId,
+    strategy: filters.strategy,
+    connectorName: 'bybit',
+    id: 'admission',
+    signalId: 'signal',
+    strategyRevision: 'sr1:test',
+    deploymentCompositionId: 'dc1:test',
+    symbol: 'BTCUSDT',
+    admittedAt: startTime + 1_000,
+    finishedAt: startTime + 2_000,
+    attempts: [
+      {
+        attemptId: 'attempt',
+        clientOrderId: 'order',
+        qty: 1,
+        preparedAt: startTime + 1_005,
+        sentAt: startTime + 1_010,
+        order: { id: 'order', status: 'filled', filledQty: 1 },
+        fillsComplete: true,
+        fills: [
+          {
+            executionId: 'fill',
+            exchangeOrderId: 'exchange-order',
+            exchangeTime: startTime + 1_030,
+            receivedAt: startTime + 1_040,
+            qty: 1,
+            price: 100,
+          },
+        ],
+      },
+    ],
+  };
+  mockReadEntryRows.mockImplementationOnce(async function* () {
+    yield JSON.stringify(entry);
+    yield JSON.stringify({ ...entry, userName: 'bob' });
+    yield JSON.stringify({ ...entry, deploymentId: 'other' });
+    yield JSON.stringify({ ...entry, accountId: 'other-account' });
+    yield JSON.stringify({ ...entry, strategy: 'OtherStrategy' });
+  });
+  mockEntryEvictedThrough.mockResolvedValueOnce(startTime);
+
+  const report = await readMcpEntryLatency('alice', filters);
+
+  expect(mockReadEntryRows).toHaveBeenCalledWith(startTime, endTime);
+  expect(report).toMatchObject({
+    schema: 'tradejs-entry-latency/v1',
+    deploymentId: 'production',
+    accountId: 'account',
+    strategy: 'DoubleTap',
+    admissionWindow: { startTime, endTime },
+    coverage: {
+      scope: 'retained_admissions_only',
+      windowStartsBeforeRetention: false,
+      windowMayHaveCapacityEvictions: true,
+    },
+    counts: { admittedSignals: 1, sentOrders: 1, executed: 1 },
+    latencyMs: {
+      admissionToSend: { n: 1, medianMs: 10, p95Ms: 10 },
+      sendToFirstFill: { n: 1, medianMs: 20, p95Ms: 20 },
+      admissionToFirstFill: { n: 1, medianMs: 30, p95Ms: 30 },
+    },
+  });
+  expect(report).not.toHaveProperty('rows');
+  expect(report.coverage).not.toHaveProperty('capacityEvictedThrough');
+});
+
+test('entry latency rejects foreign bindings and invalid windows before scanning the journal', async () => {
+  const filters = {
+    deploymentId: 'production',
+    accountId: 'account',
+    strategy: 'DoubleTap',
+    startTime: 1000,
+    endTime: 2000,
+  };
+  await expect(
+    readMcpEntryLatency('alice', { ...filters, accountId: 'other-account' }),
+  ).rejects.toThrow('Account unavailable');
+  await expect(
+    readMcpEntryLatency('alice', { ...filters, deploymentId: 'other' }),
+  ).rejects.toThrow('Deployment unavailable');
+  await expect(
+    readMcpEntryLatency('alice', { ...filters, endTime: filters.startTime }),
+  ).rejects.toThrow('window');
+  await expect(
+    readMcpEntryLatency('alice', {
+      ...filters,
+      endTime: filters.startTime + entryRetentionMs + 1,
+    }),
+  ).rejects.toThrow('window');
+  expect(mockReadEntryRows).not.toHaveBeenCalled();
+});
+
 test('runtime hash pages retain pending records and bind cursors to user and filters', async () => {
   mockHash.mockResolvedValue({
     cursor: '0',

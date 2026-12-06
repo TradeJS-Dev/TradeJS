@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@tradejs/infra/logger';
 import {
   entryLifecycleMaxRecordBytes,
+  entryLifecycleMaxRecords,
   entryLifecycleRetentionMs,
   entryLifecycleStorage,
 } from '@tradejs/infra/redis';
@@ -441,4 +442,69 @@ export function buildEntryLifecycleReport(entries: EntryLifecycle[]) {
     },
     rows,
   };
+}
+
+export async function readEntryLatencyReport({
+  userName,
+  deploymentId,
+  strategy,
+  accountId,
+  startTime,
+  endTime,
+}: {
+  userName: string;
+  deploymentId: string;
+  strategy: string;
+  accountId?: string;
+  startTime: number;
+  endTime: number;
+}) {
+  if (
+    !Number.isSafeInteger(startTime) ||
+    !Number.isSafeInteger(endTime) ||
+    startTime <= 0 ||
+    endTime <= startTime ||
+    endTime - startTime > entryLifecycleRetentionMs
+  ) {
+    throw new Error(
+      'Select a positive entry latency window of at most 30 days',
+    );
+  }
+
+  const entries: EntryLifecycle[] = [];
+  for await (const entry of readEntryLifecycles(
+    { userName, deploymentId },
+    startTime,
+    endTime,
+  )) {
+    if (
+      entry.strategy === strategy &&
+      (accountId === undefined || entry.accountId === accountId)
+    ) {
+      entries.push(entry);
+    }
+  }
+
+  const capacityEvictedThrough = await entryLifecycleStorage.evictedThrough();
+  const report = {
+    schema: 'tradejs-entry-latency/v1' as const,
+    deploymentId,
+    strategy,
+    accountId: accountId ?? null,
+    admissionWindow: { startTime, endTime },
+    coverage: {
+      scope: 'retained_admissions_only' as const,
+      windowStartsBeforeRetention:
+        startTime < Date.now() - entryLifecycleRetentionMs,
+      windowMayHaveCapacityEvictions:
+        capacityEvictedThrough !== null && capacityEvictedThrough >= startTime,
+    },
+    storageLimits: {
+      retentionMs: entryLifecycleRetentionMs,
+      maxRecords: entryLifecycleMaxRecords,
+      maxRecordBytes: entryLifecycleMaxRecordBytes,
+    },
+    ...buildEntryLifecycleReport(entries),
+  };
+  return { report, capacityEvictedThrough };
 }

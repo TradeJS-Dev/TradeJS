@@ -43,6 +43,7 @@ const mockPrincipal: McpPrincipal = {
 let mockAuthenticated = true;
 const mockReadLogs = jest.fn();
 const mockReadRuntime = jest.fn();
+const mockReadEntryLatency = jest.fn();
 const mockReadArtifact = jest.fn();
 const mockRateLimit = jest.fn();
 jest.mock('../oauth', () => ({
@@ -77,6 +78,7 @@ jest.mock('@tradejs/node/mcp', () => ({
     }
   },
   readMcpRuntimePage: (...args: unknown[]) => mockReadRuntime(...args),
+  readMcpEntryLatency: (...args: unknown[]) => mockReadEntryLatency(...args),
   redactMcpData: (value: unknown) => value,
   readMcpMarket: async () => ({ items: [{ symbol: 'BTCUSDT' }] }),
   readMcpJobLogs: (...args: unknown[]) => mockReadLogs(...args),
@@ -87,6 +89,7 @@ beforeEach(() => {
   mockPrincipal.scopes = ['market:read'];
   mockReadLogs.mockReset();
   mockReadRuntime.mockReset();
+  mockReadEntryLatency.mockReset();
   mockReadArtifact.mockReset();
   mockRateLimit.mockReset().mockResolvedValue(true);
 });
@@ -175,6 +178,49 @@ test('SDK client initializes, lists scope-filtered tools and calls through state
     await client.close();
   }
 });
+test('entry latency is read-only and forwards strict filters under runtime:read', async () => {
+  mockPrincipal.scopes = ['runtime:read'];
+  mockReadEntryLatency.mockResolvedValue({ counts: { admittedSignals: 1 } });
+  const client = new Client({ name: 'entry-latency-test', version: '1.0.0' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL('https://tradejs.test/mcp'), {
+      fetch: async (url, init) =>
+        init?.method === 'POST' ? POST(new Request(String(url), init)) : GET(),
+    }),
+  );
+  try {
+    const name = 'runtime_get_entry_latency';
+    const tools = await client.listTools();
+    expect(
+      tools.tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint,
+    ).toBe(true);
+    const filters = {
+      deploymentId: 'production',
+      accountId: 'alice-account',
+      strategy: 'DoubleTap',
+      startTime: 1796486400000,
+      endTime: 1796486500000,
+    };
+    const result = await client.callTool({ name, arguments: filters });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({
+      data: { counts: { admittedSignals: 1 } },
+    });
+    expect(mockReadEntryLatency).toHaveBeenCalledWith('alice', filters);
+    for (const invalid of [
+      { ...filters, accountId: '' },
+      { ...filters, userName: 'bob' },
+      { ...filters, startTime: -1 },
+    ]) {
+      const result = await client.callTool({ name, arguments: invalid });
+      expect(result.isError).toBe(true);
+    }
+    expect(mockReadEntryLatency).toHaveBeenCalledTimes(1);
+  } finally {
+    await client.close();
+  }
+});
+
 test('unauthenticated requests discover OAuth and foreign browser origins are rejected', async () => {
   mockAuthenticated = false;
   const response = await POST(
