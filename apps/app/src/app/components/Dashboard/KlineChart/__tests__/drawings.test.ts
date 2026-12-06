@@ -1,8 +1,9 @@
 import {
+  drawingError,
   loadChartDrawings,
   measureMove,
   positionRatio,
-} from '../ChartDrawings';
+} from '../drawingTools';
 
 it('measures price change and candle distance in either direction', () => {
   expect(measureMove(100, 120, -5)).toBe('20.00% · 5 bars');
@@ -30,9 +31,20 @@ it('ignores damaged stored drawings and loads drawings per market', () => {
       drawing,
       { ...drawing, points: [] },
       { ...drawing, kind: 'toString' },
+      { ...drawing, locked: 'false' },
     ]),
   );
   localStorage.setItem('market-b', 'broken json');
   expect(loadChartDrawings('market-a')).toEqual([drawing]);
   expect(loadChartDrawings('market-b')).toEqual([]);
+});
+
+it('checks edits against the replay cutoff and position geometry', () => {
+  const entry = { timestamp: 10, value: 100 };
+  const stop = { timestamp: 11, value: 90 };
+  const target = { timestamp: 12, value: 110 };
+  expect(drawingError('position', [entry, stop, target], 12)).toBeUndefined();
+  expect(drawingError('position', [entry, stop, target], 11)).toMatch(/replay/);
+  expect(drawingError('position', [entry, entry])).toMatch(/stop price/);
+  expect(drawingError('position', [entry, stop, stop])).toMatch(/other side/);
 });

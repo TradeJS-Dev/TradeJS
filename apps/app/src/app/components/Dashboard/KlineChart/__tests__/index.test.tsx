@@ -457,21 +457,48 @@ describe('Dashboard/KlineChart', () => {
     const points = [{ timestamp: 2, value: 102 }];
     chartMock.convertFromPixel.mockReturnValue(points);
     fireEvent.click(canvasPane);
-    const drawing = chartMock.createOverlay.mock.calls.at(-1)?.[0];
-    expect(localStorage.getItem('tradejs:chart-drawings:market')).toContain(
-      '"value":102',
-    );
+    const key = 'tradejs:chart-drawings:market';
+    expect(JSON.parse(localStorage.getItem(key)!)[0].points).toEqual(points);
+    fireEvent.click(screen.getByRole('button', { name: 'Trend line' }));
+    fireEvent.click(canvasPane);
+    chartMock.convertFromPixel.mockReturnValue([{ timestamp: 3, value: 105 }]);
+    fireEvent.click(canvasPane);
     unmount();
 
     chartMock.createOverlay.mockClear();
     render(view);
-    expect(chartMock.createOverlay).toHaveBeenCalledWith(
-      expect.objectContaining({ points, lock: true }),
+    const level = chartMock.createOverlay.mock.calls
+      .map(([overlay]) => overlay)
+      .find((overlay) => overlay.name === 'horizontalStraightLine')!;
+    expect(level).toMatchObject({ points, lock: false });
+    act(() => level.onClick!({ overlay: level } as never));
+    const moved = [{ timestamp: 2, value: 99, dataIndex: 44 }];
+    act(() =>
+      level.onPressedMoveEnd!({
+        overlay: { ...level, points: moved },
+      } as never),
     );
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Remove last drawing' }),
+    expect(JSON.parse(localStorage.getItem(key)!)[0].points).toEqual([
+      { timestamp: 2, value: 99 },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: 'Lock drawing' }));
+    expect(chartMock.overrideOverlay).toHaveBeenCalledWith(
+      expect.objectContaining({ id: level.id, lock: true }),
     );
-    expect(localStorage.getItem('tradejs:chart-drawings:market')).toBe('[]');
-    expect(chartMock.removeOverlay).toHaveBeenCalledWith({ id: drawing?.id });
+    expect(JSON.parse(localStorage.getItem(key)!)[0].locked).toBe(true);
+    expect(
+      screen
+        .getByRole('button', { name: 'Delete drawing' })
+        .hasAttribute('disabled'),
+    ).toBe(true);
+    fireEvent.keyDown(canvasPane, { key: 'Delete' });
+    act(() => level.onPressedMoveEnd!({ overlay: level } as never));
+    expect(JSON.parse(localStorage.getItem(key)!)[0].points[0].value).toBe(99);
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock drawing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete drawing' }));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([
+      expect.objectContaining({ kind: 'trend' }),
+    ]);
+    expect(chartMock.removeOverlay).toHaveBeenCalledWith({ id: level.id });
   });
 });
