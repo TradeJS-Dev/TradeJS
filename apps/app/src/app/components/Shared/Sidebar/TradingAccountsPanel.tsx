@@ -10,6 +10,7 @@ import {
   HStack,
   IconButton,
   Input,
+  NativeSelect,
   Stack,
   Text,
 } from '@chakra-ui/react';
@@ -22,6 +23,7 @@ type PublicTradingAccount = {
   label: string;
   provider: string;
   enabled: boolean;
+  readOnly?: boolean;
   isDefault?: boolean;
   universes: MarketUniverse[];
   environment: 'mainnet' | 'testnet';
@@ -30,6 +32,18 @@ type PublicTradingAccount = {
   maskedApiKey: string;
   maskedApiSecret: string;
 };
+
+const providerLabel = (provider: string) =>
+  provider === 'hyperliquid'
+    ? 'Hyperliquid'
+    : provider === 'bybit'
+      ? 'Bybit'
+      : provider;
+
+const credentialLabels = (provider: string) =>
+  provider === 'hyperliquid'
+    ? { apiKey: 'Account wallet address', apiSecret: 'API wallet private key' }
+    : { apiKey: 'BYBIT_API_KEY', apiSecret: 'BYBIT_API_SECRET' };
 
 const FieldInput = ({
   label,
@@ -135,6 +149,10 @@ export const TradingAccountsPanel = () => {
     apiSecret: '',
   });
   const [addingAccount, setAddingAccount] = useState(false);
+  const [newProvider, setNewProvider] = useState<'bybit' | 'hyperliquid'>(
+    'bybit',
+  );
+  const newCredentials = credentialLabels(newProvider);
   const [editingCredentials, setEditingCredentials] = useState<
     Record<CredentialFieldName, boolean>
   >({ apiKey: false, apiSecret: false });
@@ -163,7 +181,9 @@ export const TradingAccountsPanel = () => {
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || 'account';
-      const generatedId = `bybit-${baseId}`;
+      const existing = accounts.find(({ id }) => id === accountDraft.id);
+      const provider = existing?.provider ?? newProvider;
+      const generatedId = `${provider}-${baseId}`;
       const id =
         accountDraft.id ||
         (accounts.some((account) => account.id === generatedId)
@@ -175,13 +195,18 @@ export const TradingAccountsPanel = () => {
         body: {
           ...accountDraft,
           id,
-          provider: 'bybit',
-          enabled: true,
-          universes: ['crypto', 'tradfi'],
-          environment: 'mainnet',
+          provider,
+          enabled: existing?.enabled ?? true,
+          readOnly: existing?.readOnly ?? false,
+          universes:
+            existing?.universes ??
+            (provider === 'hyperliquid' ? ['crypto'] : ['crypto', 'tradfi']),
+          environment:
+            existing?.environment ??
+            (provider === 'hyperliquid' ? 'testnet' : 'mainnet'),
           isDefault:
-            accounts.length === 0 ||
-            accounts.find((account) => account.id === id)?.isDefault === true,
+            existing?.isDefault ??
+            !accounts.some((account) => account.provider === provider),
         },
       });
       if (!response) return;
@@ -211,6 +236,7 @@ export const TradingAccountsPanel = () => {
     account: PublicTradingAccount,
     field: CredentialFieldName,
   ) => {
+    setAddingAccount(false);
     if (accountDraft.id !== account.id) {
       setAccountDraft({
         id: account.id,
@@ -239,6 +265,7 @@ export const TradingAccountsPanel = () => {
           label: account.label,
           provider: account.provider,
           enabled: account.enabled,
+          readOnly: account.readOnly,
           universes: account.universes,
           environment: account.environment,
           isDefault: true,
@@ -273,7 +300,7 @@ export const TradingAccountsPanel = () => {
     >
       <Stack gap={4}>
         <Box>
-          <Text fontWeight="600">Bybit</Text>
+          <Text fontWeight="600">Trading accounts</Text>
           <Text fontSize="sm" color="fg.muted">
             Trading account credentials used by active strategies.
           </Text>
@@ -281,6 +308,7 @@ export const TradingAccountsPanel = () => {
 
         {accounts.map((account) => {
           const isEditingAccount = accountDraft.id === account.id;
+          const credentials = credentialLabels(account.provider);
           const hasChanges = Boolean(
             isEditingAccount &&
               (accountDraft.apiKey.trim() || accountDraft.apiSecret.trim()),
@@ -298,8 +326,8 @@ export const TradingAccountsPanel = () => {
                 <Box>
                   <Text fontWeight="600">{account.label}</Text>
                   <Text fontSize="xs" color="fg.muted">
-                    Bybit · {account.universes.join(' · ')} ·{' '}
-                    {account.environment}
+                    {providerLabel(account.provider)} ·{' '}
+                    {account.universes.join(' · ')} · {account.environment}
                   </Text>
                 </Box>
                 <Flex align="center" gap={2}>
@@ -329,7 +357,7 @@ export const TradingAccountsPanel = () => {
                 </Flex>
               </Flex>
               <AccountCredentialField
-                label="BYBIT_API_KEY"
+                label={credentials.apiKey}
                 savedValue={account.maskedApiKey}
                 value={isEditingAccount ? accountDraft.apiKey : ''}
                 editing={isEditingAccount && editingCredentials.apiKey}
@@ -339,7 +367,7 @@ export const TradingAccountsPanel = () => {
                 }
               />
               <AccountCredentialField
-                label="BYBIT_API_SECRET"
+                label={credentials.apiSecret}
                 savedValue={account.maskedApiSecret}
                 value={isEditingAccount ? accountDraft.apiSecret : ''}
                 editing={isEditingAccount && editingCredentials.apiSecret}
@@ -367,6 +395,30 @@ export const TradingAccountsPanel = () => {
             <Text fontSize="sm" fontWeight="600">
               Connect account
             </Text>
+            <Field.Root>
+              <Field.Label>Exchange</Field.Label>
+              <NativeSelect.Root>
+                <NativeSelect.Field
+                  value={newProvider}
+                  onChange={(event) => {
+                    setNewProvider(
+                      event.target.value === 'hyperliquid'
+                        ? 'hyperliquid'
+                        : 'bybit',
+                    );
+                    setAccountDraft((draft) => ({
+                      ...draft,
+                      apiKey: '',
+                      apiSecret: '',
+                    }));
+                  }}
+                >
+                  <option value="bybit">Bybit</option>
+                  <option value="hyperliquid">Hyperliquid testnet</option>
+                </NativeSelect.Field>
+                <NativeSelect.Indicator />
+              </NativeSelect.Root>
+            </Field.Root>
             <FieldInput
               label="Account name"
               value={accountDraft.label}
@@ -375,7 +427,7 @@ export const TradingAccountsPanel = () => {
               }
             />
             <FieldInput
-              label="BYBIT_API_KEY"
+              label={newCredentials.apiKey}
               type="password"
               value={accountDraft.apiKey}
               onChange={(apiKey) =>
@@ -383,7 +435,7 @@ export const TradingAccountsPanel = () => {
               }
             />
             <FieldInput
-              label="BYBIT_API_SECRET"
+              label={newCredentials.apiSecret}
               type="password"
               value={accountDraft.apiSecret}
               onChange={(apiSecret) =>

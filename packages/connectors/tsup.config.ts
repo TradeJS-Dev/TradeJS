@@ -9,6 +9,9 @@ export default defineConfig({
   outDir: 'dist',
   target: 'node24',
   external: [
+    '@nktkas/hyperliquid',
+    '@nktkas/hyperliquid/api/exchange',
+    'viem/accounts',
     '@tradejs/core',
     '@tradejs/node',
     '@tradejs/types',

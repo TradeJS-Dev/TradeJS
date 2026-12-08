@@ -1,7 +1,7 @@
 {
   "name": "@tradejs/connectors",
   "version": "3.1.0+development",
-  "description": "Market data from Bybit, Binance, Coinbase, and Hyperliquid, plus Bybit order execution for TradeJS.",
+  "description": "Market data from Bybit, Binance, Coinbase, and Hyperliquid, plus order execution on Bybit and Hyperliquid testnet.",
   "keywords": [
     "tradejs",
     "trading",
@@ -39,11 +39,13 @@
     }
   },
   "dependencies": {
+    "@nktkas/hyperliquid": "0.33.3",
     "@tradejs/core": "workspace:^",
     "@tradejs/types": "workspace:^",
     "bybit-api": "^4.7.1",
     "chalk": "4.1.2",
-    "lodash": "^4.18.1"
+    "lodash": "^4.18.1",
+    "viem": "2.58.10"
   },
   "devDependencies": {
     "tsup": "^8.5.1",

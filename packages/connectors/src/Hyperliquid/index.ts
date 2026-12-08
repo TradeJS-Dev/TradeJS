@@ -7,7 +7,11 @@ import {
   type Kline,
   type Ticker,
 } from '@tradejs/types';
-import { decorateConnectorKline } from '../shared/runtime';
+import {
+  decorateConnectorKline,
+  getConnectorAccountResolver,
+} from '../shared/runtime';
+import { createTrading, type PerpAsset } from './trading';
 
 const provider = 'hyperliquid';
 const hour = 3_600_000;
@@ -79,8 +83,8 @@ interface VenueBook {
   levels: [{ px: string; sz: string }[], { px: string; sz: string }[]];
 }
 
-async function info<T>(request: object): Promise<T> {
-  const response = await fetchWithRetry('https://api.hyperliquid.xyz/info', {
+async function requestInfo<T>(url: string, request: object): Promise<T> {
+  const response = await fetchWithRetry(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(request),
@@ -106,6 +110,21 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
   runtime,
 ) => {
   const universe = resolveConnectorUniverse(capabilities, config.universe);
+  const account = config.accountId
+    ? await getConnectorAccountResolver(runtime)({
+        userName: config.userName,
+        accountId: config.accountId,
+        provider,
+        universe,
+      })
+    : null;
+  if (config.accountId && account?.id !== config.accountId)
+    throw new Error('Hyperliquid trading account is unavailable');
+  const testnet = account?.environment === 'testnet';
+  const infoUrl = testnet
+    ? 'https://api.hyperliquid-testnet.xyz/info'
+    : 'https://api.hyperliquid.xyz/info';
+  const info = <T>(request: object) => requestInfo<T>(infoUrl, request);
   let state = {};
 
   let cachedMeta: { expiresAt: number; request: Promise<Meta> } | undefined;
@@ -119,16 +138,18 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
     cachedMeta = { expiresAt: now + 60_000, request };
     return request;
   };
-  const coinFor = async (symbol: string) => {
+  const assetFor = async (symbol: string): Promise<PerpAsset> => {
     const normalized = symbol.trim().toUpperCase();
     const meta = await getMeta();
-    const asset = meta.universe.find(
+    const id = meta.universe.findIndex(
       ({ name }) => symbolFor(name) === normalized,
     );
-    if (!asset)
+    if (id < 0)
       throw new Error(`Unknown Hyperliquid perpetual symbol: ${symbol}`);
-    return asset.name;
+    const asset = meta.universe[id];
+    return { ...asset, id, symbol: symbolFor(asset.name) };
   };
+  const coinFor = async (symbol: string) => (await assetFor(symbol)).name;
 
   const getBook = async (symbol: string, limit = 20) => {
     const coin = await coinFor(symbol);
@@ -224,6 +245,11 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
     return [...accepted.values()].sort((a, b) => a.timestamp - b.timestamp);
   };
 
+  const trading =
+    testnet && account
+      ? await createTrading({ account, config, assetFor, symbolFor, getBook })
+      : null;
+
   return {
     capabilities,
     universe,
@@ -254,12 +280,21 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
           },
         }));
     },
-    kline: decorateConnectorKline(runtime, {
-      provider,
-      request: requestKline,
-      limit: maximumCandles,
-      intervalToMinutes: (interval) => intervalFor(interval)?.[1] ?? null,
-    }),
+    // The existing history cache is keyed by provider, with no network dimension.
+    kline: testnet
+      ? (request) => {
+          if (request.cacheOnly)
+            throw new Error(
+              'Hyperliquid testnet has no historical candle cache',
+            );
+          return requestKline(request);
+        }
+      : decorateConnectorKline(runtime, {
+          provider,
+          request: requestKline,
+          limit: maximumCandles,
+          intervalToMinutes: (interval) => intervalFor(interval)?.[1] ?? null,
+        }),
     async getTickers(query) {
       resolveConnectorUniverse(capabilities, query?.universe ?? universe);
       if (query?.assetClasses?.length && !query.assetClasses.includes('crypto'))
@@ -382,5 +417,6 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
     setTakeProfits: tradingUnavailable,
     setStopLoss: tradingUnavailable,
     closePosition: tradingUnavailable,
+    ...trading,
   };
 };
