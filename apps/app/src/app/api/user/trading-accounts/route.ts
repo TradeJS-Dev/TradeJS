@@ -59,6 +59,29 @@ export const POST = async (request: NextRequest) => {
       );
     }
     const existing = await getTradingAccount(userName, id);
+    const environment =
+      body.environment ??
+      (provider === 'hyperliquid' ? existing?.environment : undefined);
+    if (provider === 'hyperliquid' || existing?.provider === 'hyperliquid') {
+      if (environment !== 'mainnet' && environment !== 'testnet') {
+        return NextResponse.json(
+          { error: 'Select a network for the Hyperliquid account' },
+          { status: 400 },
+        );
+      }
+      if (
+        existing &&
+        (existing.provider !== provider || existing.environment !== environment)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              'Use a new account ID to change the exchange or Hyperliquid network',
+          },
+          { status: 400 },
+        );
+      }
+    }
     const apiKey =
       typeof body.apiKey === 'string' && body.apiKey.trim()
         ? body.apiKey.trim()
@@ -86,7 +109,7 @@ export const POST = async (request: NextRequest) => {
       enabled: body.enabled !== false,
       isDefault: Boolean(body.isDefault),
       universes,
-      environment: body.environment === 'testnet' ? 'testnet' : 'mainnet',
+      environment: environment === 'testnet' ? 'testnet' : 'mainnet',
       readOnly: Boolean(body.readOnly),
       apiKey,
       apiSecret,

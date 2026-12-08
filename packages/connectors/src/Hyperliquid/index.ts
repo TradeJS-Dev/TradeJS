@@ -120,6 +120,12 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
     : null;
   if (config.accountId && account?.id !== config.accountId)
     throw new Error('Hyperliquid trading account is unavailable');
+  if (
+    account &&
+    account.environment !== 'testnet' &&
+    account.environment !== 'mainnet'
+  )
+    throw new Error('Invalid Hyperliquid account environment');
   const testnet = account?.environment === 'testnet';
   const infoUrl = testnet
     ? 'https://api.hyperliquid-testnet.xyz/info'
@@ -245,10 +251,9 @@ export const HyperliquidConnectorCreator: ConnectorCreator = async (
     return [...accepted.values()].sort((a, b) => a.timestamp - b.timestamp);
   };
 
-  const trading =
-    testnet && account
-      ? await createTrading({ account, config, assetFor, symbolFor, getBook })
-      : null;
+  const trading = account
+    ? await createTrading({ account, config, assetFor, symbolFor, getBook })
+    : null;
 
   return {
     capabilities,

@@ -152,6 +152,8 @@ export const TradingAccountsPanel = () => {
   const [newProvider, setNewProvider] = useState<'bybit' | 'hyperliquid'>(
     'bybit',
   );
+  const [newHyperliquidEnvironment, setNewHyperliquidEnvironment] =
+    useState<PublicTradingAccount['environment']>('testnet');
   const newCredentials = credentialLabels(newProvider);
   const [editingCredentials, setEditingCredentials] = useState<
     Record<CredentialFieldName, boolean>
@@ -203,7 +205,9 @@ export const TradingAccountsPanel = () => {
             (provider === 'hyperliquid' ? ['crypto'] : ['crypto', 'tradfi']),
           environment:
             existing?.environment ??
-            (provider === 'hyperliquid' ? 'testnet' : 'mainnet'),
+            (provider === 'hyperliquid'
+              ? newHyperliquidEnvironment
+              : 'mainnet'),
           isDefault:
             existing?.isDefault ??
             !accounts.some((account) => account.provider === provider),
@@ -401,6 +405,7 @@ export const TradingAccountsPanel = () => {
                 <NativeSelect.Field
                   value={newProvider}
                   onChange={(event) => {
+                    setNewHyperliquidEnvironment('testnet');
                     setNewProvider(
                       event.target.value === 'hyperliquid'
                         ? 'hyperliquid'
@@ -414,11 +419,37 @@ export const TradingAccountsPanel = () => {
                   }}
                 >
                   <option value="bybit">Bybit</option>
-                  <option value="hyperliquid">Hyperliquid testnet</option>
+                  <option value="hyperliquid">Hyperliquid</option>
                 </NativeSelect.Field>
                 <NativeSelect.Indicator />
               </NativeSelect.Root>
             </Field.Root>
+            {newProvider === 'hyperliquid' && (
+              <Field.Root>
+                <Field.Label>Network</Field.Label>
+                <NativeSelect.Root>
+                  <NativeSelect.Field
+                    value={newHyperliquidEnvironment}
+                    onChange={(event) => {
+                      setNewHyperliquidEnvironment(
+                        event.target.value === 'mainnet'
+                          ? 'mainnet'
+                          : 'testnet',
+                      );
+                      setAccountDraft((draft) => ({
+                        ...draft,
+                        apiKey: '',
+                        apiSecret: '',
+                      }));
+                    }}
+                  >
+                    <option value="testnet">Testnet</option>
+                    <option value="mainnet">Mainnet</option>
+                  </NativeSelect.Field>
+                  <NativeSelect.Indicator />
+                </NativeSelect.Root>
+              </Field.Root>
+            )}
             <FieldInput
               label="Account name"
               value={accountDraft.label}
@@ -489,6 +520,7 @@ export const TradingAccountsPanel = () => {
                 apiSecret: '',
               });
               setEditingCredentials({ apiKey: false, apiSecret: false });
+              setNewHyperliquidEnvironment('testnet');
               setAddingAccount(true);
             }}
           >

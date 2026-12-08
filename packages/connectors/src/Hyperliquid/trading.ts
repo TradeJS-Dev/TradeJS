@@ -151,7 +151,7 @@ export async function createTrading({
 }: TradingConfig) {
   const address = account.apiKey?.toLowerCase();
   if (!address || !addressPattern.test(address))
-    throw new Error('Hyperliquid testnet requires a valid account address');
+    throw new Error('Hyperliquid requires a valid account address');
   const user = address as Hex;
   // Lazy imports preserve the connectors package's CommonJS and ESM entry points.
   const [
@@ -165,12 +165,14 @@ export async function createTrading({
   ]);
   type Exchange = InstanceType<typeof ExchangeClient>;
   type Info = InstanceType<typeof InfoClient>;
-  const transport = new HttpTransport({ isTestnet: true });
+  const transport = new HttpTransport({
+    isTestnet: account.environment === 'testnet',
+  });
   const info = new InfoClient({ transport });
   const writable = !account.readOnly;
   const secret = account.apiSecret;
   if (writable && (!secret || !keyPattern.test(secret)))
-    throw new Error('Hyperliquid testnet requires an API wallet key');
+    throw new Error('Hyperliquid requires an API wallet key');
   const wallet = writable && secret ? privateKeyToAccount(secret as Hex) : null;
   const exchange =
     wallet &&
@@ -190,7 +192,7 @@ export async function createTrading({
     return exchange;
   };
 
-  const prefix = `0x${hash(JSON.stringify([user, config.deploymentId, 'testnet', 'protection'])).slice(0, 16)}`;
+  const prefix = `0x${hash(JSON.stringify([user, config.deploymentId, account.environment, 'protection'])).slice(0, 16)}`;
   const protectionId = (): Hex =>
     `${prefix}${randomUUID().replace(/-/g, '').slice(0, 16)}` as Hex;
   const getOpenOrders = async () => {
@@ -428,13 +430,12 @@ export async function createTrading({
     const client = await getExchange();
     const asset = await assetFor(symbol);
     if (asset.isDelisted) throw new Error('Hyperliquid instrument is delisted');
-    if (order.isLimit)
-      throw new Error('Hyperliquid testnet supports IOC entries only');
+    if (order.isLimit) throw new Error('Hyperliquid supports IOC entries only');
     const current = (await getPositionRows()).find(
       (row) => row.coin === asset.name,
     );
     if (current || order.positionIntent === 'increase')
-      throw new Error('Hyperliquid testnet requires a new position');
+      throw new Error('Hyperliquid requires a new position');
     const open = (await getOpenOrders()).filter(
       ({ coin }) => coin === asset.name,
     );

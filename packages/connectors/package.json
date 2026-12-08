@@ -1,7 +1,7 @@
 {
   "name": "@tradejs/connectors",
   "version": "3.1.0+development",
-  "description": "Market data from Bybit, Binance, Coinbase, and Hyperliquid, plus order execution on Bybit and Hyperliquid testnet.",
+  "description": "Market data from Bybit, Binance, Coinbase, and Hyperliquid, plus order execution on Bybit and Hyperliquid.",
   "keywords": [
     "tradejs",
     "trading",

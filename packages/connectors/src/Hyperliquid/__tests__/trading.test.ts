@@ -130,24 +130,33 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks());
 
-it('binds account and market data to testnet while mainnet remains public', async () => {
-  const connector = await create();
+it('uses mainnet public data without creating a trading client for an unbound connector', async () => {
+  const connector = await HyperliquidConnectorCreator({ userName: 'test' });
+  await connector.listInstruments();
+  expect(publicInfo.mock.calls[0][0]).toBe('https://api.hyperliquid.xyz/info');
+  expect(mockTransport).not.toHaveBeenCalled();
+  await expect(connector.placeOrder(entry)).rejects.toThrow(
+    'public market data only',
+  );
+  expect(mockOrder).not.toHaveBeenCalled();
+});
+
+it('allows a read-only mainnet account to read positions while rejecting writes', async () => {
+  const connector = await create({
+    environment: 'mainnet',
+    readOnly: true,
+    apiSecret: undefined,
+  });
   mockPosition.mockResolvedValue(position('-0.002'));
-  expect(await connector.getPosition(symbol)).toMatchObject({
+  await expect(connector.getPosition(symbol)).resolves.toMatchObject({
     symbol,
     qty: 0.002,
     direction: 'SHORT',
     price: 50000,
   });
   expect(mockPosition).toHaveBeenCalledWith({ user: address });
-  expect(mockTransport).toHaveBeenCalledWith({ isTestnet: true });
-  expect(publicInfo.mock.calls[0][0]).toBe(
-    'https://api.hyperliquid-testnet.xyz/info',
-  );
-
-  const publicConnector = await create({ environment: 'mainnet' });
-  await expect(publicConnector.placeOrder(entry)).rejects.toThrow(
-    'public market data only',
+  await expect(connector.placeOrder(entry)).rejects.toThrow(
+    'account is read-only',
   );
   expect(mockOrder).not.toHaveBeenCalled();
 });
@@ -335,10 +344,29 @@ it('reports closure only after a fresh position snapshot shows the symbol is fla
   await expect(connector.closePosition(entry)).resolves.toBe(true);
 });
 
-it.each(['visible', 'missing'] as const)(
-  'checks the stop and take-profit after entry before closing when the take-profit is %s',
-  async (takeProfitVisibility) => {
-    const connector = await create();
+it.each([
+  {
+    environment: 'testnet',
+    host: 'api.hyperliquid-testnet.xyz',
+    takeProfitVisible: true,
+  },
+  {
+    environment: 'mainnet',
+    host: 'api.hyperliquid.xyz',
+    takeProfitVisible: true,
+  },
+  {
+    environment: 'mainnet',
+    host: 'api.hyperliquid.xyz',
+    takeProfitVisible: false,
+  },
+] as const)(
+  'runs the $environment lifecycle when take-profit visibility is $takeProfitVisible',
+  async ({ environment, host, takeProfitVisible }) => {
+    const connector = await create({ environment });
+    expect(mockTransport).toHaveBeenCalledWith({
+      isTestnet: environment === 'testnet',
+    });
     let accountPosition: ReturnType<typeof position> = emptyPosition;
     const protectionOrders: Array<{
       coin: string;
@@ -356,8 +384,7 @@ it.each(['visible', 'missing'] as const)(
     mockOpenOrders.mockImplementation(async () =>
       protectionOrders.filter(
         ({ orderType }) =>
-          takeProfitVisibility === 'visible' ||
-          orderType !== 'Take Profit Market',
+          takeProfitVisible || orderType !== 'Take Profit Market',
       ),
     );
     mockOrder.mockImplementation(async ({ orders }: OrderParameters) => {
@@ -415,7 +442,7 @@ it.each(['visible', 'missing'] as const)(
       takeProfits: [{ price: 51000.2, rate: 1 }],
     });
 
-    if (takeProfitVisibility === 'missing') {
+    if (!takeProfitVisible) {
       await expect(protection).rejects.toThrow(
         'protection is missing from open orders',
       );
@@ -437,5 +464,8 @@ it.each(['visible', 'missing'] as const)(
     await expect(connector.getPosition(symbol)).resolves.toBeNull();
     await expect(connector.getPositions()).resolves.toEqual([]);
     expect(mockOrder).toHaveBeenCalledTimes(4);
+    expect(new Set(publicInfo.mock.calls.map(([url]) => url))).toEqual(
+      new Set([`https://${host}/info`]),
+    );
   },
 );

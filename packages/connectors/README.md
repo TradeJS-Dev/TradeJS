@@ -1,7 +1,7 @@
 # @tradejs/connectors
 
 Get market data for TradeJS charts and backtests. Connect a Bybit account
-or a Hyperliquid testnet account to read positions and send orders from your TradeJS runtime.
+or a Hyperliquid account to read positions and send orders from your TradeJS runtime.
 
 [Browse the exchange adapters in the TradeJS Marketplace](https://tradejs.dev/marketplace#adapters).
 
@@ -22,7 +22,7 @@ Business Source License 1.1; see the
 | [Bybit](https://tradejs.dev/marketplace/bybit)             | Market data for USDT perpetuals. Can read positions and send orders for a connected account. |
 | [Binance](https://tradejs.dev/marketplace/binance)         | Market data for historical tests and reference prices.                                       |
 | [Coinbase](https://tradejs.dev/marketplace/coinbase)       | Spot market data for historical tests and reference prices.                                  |
-| [Hyperliquid](https://tradejs.dev/marketplace/hyperliquid) | Public perpetual market data and order execution on testnet.                                 |
+| [Hyperliquid](https://tradejs.dev/marketplace/hyperliquid) | Public perpetual market data and order execution on mainnet and testnet.                     |
 
 ## Install
 
@@ -44,14 +44,16 @@ export default defineConfig({
 });
 ```
 
-## Hyperliquid testnet
+## Hyperliquid trading
 
-In TradeJS account settings, add a trading account with **Hyperliquid testnet**
-selected. Enter the testnet account's wallet address and the private key of
-an API wallet approved for that account. Bind the runtime deployment to this
-account ID and use the `hyperliquid` connector with the `crypto` universe.
+In TradeJS account settings, select **Hyperliquid** and choose **Testnet** or
+**Mainnet**. Enter the trading account's wallet address and the private key of
+an API wallet approved for that account on the selected network. Use a separate
+account ID for each network. Bind the runtime deployment to that account ID and
+use the `hyperliquid` connector with the `crypto` universe. **Mainnet orders use
+real funds.**
 
-The testnet adapter supports new positions on standard perpetuals. Market
+The adapter supports new positions on standard perpetuals. Market
 entries and exits use immediate-or-cancel orders with a 0.5% price bound.
 TradeJS checks the resulting position and uses exchange-side, reduce-only
 take-profit and stop-loss orders.

@@ -182,6 +182,67 @@ describe('trading accounts route', () => {
     expect(response.body.account).not.toHaveProperty('apiSecret');
   });
 
+  it.each(['testnet', 'mainnet'] as const)(
+    'stores the explicitly selected Hyperliquid %s network',
+    async (environment) => {
+      mockSaveTradingAccount.mockImplementation(
+        async (_userName: string, account: Record<string, unknown>) => account,
+      );
+      const response = await POST(
+        request({
+          id: 'hyperliquid-account',
+          label: 'Hyperliquid',
+          provider: 'hyperliquid',
+          universes: ['crypto'],
+          environment,
+          apiKey: 'fixture-address',
+          apiSecret: 'fixture-agent-key',
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(mockSaveTradingAccount).toHaveBeenCalledWith(
+        'root',
+        expect.objectContaining({ environment }),
+      );
+    },
+  );
+
+  it('rejects a new Hyperliquid account with no selected network', async () => {
+    const response = await POST(
+      request({
+        id: 'hyperliquid-account',
+        label: 'Hyperliquid',
+        provider: 'hyperliquid',
+        universes: ['crypto'],
+        apiKey: 'fixture-address',
+        apiSecret: 'fixture-agent-key',
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(mockSaveTradingAccount).not.toHaveBeenCalled();
+  });
+
+  it('rejects changing the network of an existing Hyperliquid account', async () => {
+    mockGetTradingAccount.mockResolvedValue({
+      id: 'hyperliquid-account',
+      provider: 'hyperliquid',
+      environment: 'testnet',
+    });
+    const response = await POST(
+      request({
+        id: 'hyperliquid-account',
+        label: 'Hyperliquid',
+        provider: 'hyperliquid',
+        universes: ['crypto'],
+        environment: 'mainnet',
+        apiKey: 'fixture-address',
+        apiSecret: 'fixture-agent-key',
+      }),
+    );
+    expect(response.status).toBe(400);
+    expect(mockSaveTradingAccount).not.toHaveBeenCalled();
+  });
+
   it('blocks saving an account without confirmation', async () => {
     mockRequireActionConfirmation.mockResolvedValueOnce({ status: 403 });
     const response = await POST(
