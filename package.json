@@ -156,7 +156,8 @@
     "micromatch": "4.0.8",
     "minimatch@npm:3.1.2": "3.1.4",
     "minimatch@npm:9.0.3": "9.0.7",
-    "node-gyp@npm:latest": "12.1.0",
+    "node-gyp@npm:latest": "patch:node-gyp@npm%3A12.1.0#~/.yarn/patches/node-gyp-npm-12.1.0-0690767ce9.patch",
+    "node-gyp/tar": "8.1.5",
     "picomatch@npm:^2.3.1": "2.3.2",
     "picomatch@npm:^4.0.0": "4.0.4",
     "postcss": "8.5.23",
@@ -164,10 +165,11 @@
     "sharp@npm:^0.34.5": "0.35.3",
     "socks-proxy-agent@npm:^8.0.1": "8.0.5",
     "webpack@npm:^5.4.0": "5.94.0",
-    "ws@npm:^7.3.1": "7.5.11",
-    "ws@npm:^7.4.0": "7.5.11",
-    "ws@npm:^8.18.0": "8.21.1",
-    "ws@npm:^8.18.3": "8.21.1"
+    "ws@npm:8.21.1": "8.23.1",
+    "ws@npm:^7.3.1": "7.5.14",
+    "ws@npm:^7.4.0": "7.5.14",
+    "ws@npm:^8.18.0": "8.23.1",
+    "ws@npm:^8.18.3": "8.23.1"
   },
   "devDependencies": {
     "@babel/core": "^7.29.7",

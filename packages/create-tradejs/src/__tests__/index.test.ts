@@ -84,9 +84,10 @@ describe('create-tradejs', () => {
           ...framework,
           '@tradejs/base': 'latest',
         });
-        expect(manifest.overrides).toEqual(
-          version.includes('-beta.') ? framework : undefined,
-        );
+        expect(manifest.overrides).toEqual({
+          'bybit-api': { 'ws@8.21.1': '8.23.1' },
+          ...(version.includes('-beta.') ? framework : {}),
+        });
       } finally {
         env.restore();
       }

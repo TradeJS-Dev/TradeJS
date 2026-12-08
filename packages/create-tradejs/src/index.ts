@@ -225,10 +225,14 @@ export const buildProjectFiles = (
           'infra-down': 'tradejs infra-down',
         },
         dependencies,
-        // Stable peer ranges may otherwise pull another copy beside a beta.
-        ...(frameworkVersion?.includes('-beta.')
-          ? { overrides: frameworkDependencies }
-          : {}),
+        overrides: {
+          // bybit-api pins this vulnerable WebSocket client exactly.
+          'bybit-api': { 'ws@8.21.1': '8.23.1' },
+          // Stable peer ranges may otherwise pull another copy beside a beta.
+          ...(frameworkVersion?.includes('-beta.')
+            ? frameworkDependencies
+            : {}),
+        },
         engines: {
           node: '24.x',
         },
