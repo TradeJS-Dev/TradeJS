@@ -1,6 +1,5 @@
 import fs from 'fs/promises';
 import path from 'path';
-import puppeteer from 'puppeteer';
 import { Signal } from '@tradejs/types';
 import { delay } from '@tradejs/core/async';
 import { logger } from '@tradejs/infra/logger';
@@ -199,6 +198,7 @@ export const screenDashboard = async (
     screenshotPath,
   );
 
+  const { default: puppeteer } = await import('puppeteer');
   let captureError: Error | null = null;
 
   for (
