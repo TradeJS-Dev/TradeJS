@@ -30,6 +30,7 @@ describe('analyzeRuntimeParity', () => {
       symbol: 'BTCUSDT',
       sources: ['runtime'],
     };
+    const failedTarget: ReplayTarget = { ...target, symbol: 'ETHUSDT' };
 
     const result = analyzeRuntimeParity({
       runtimeTrades: [runtimeTrade],
@@ -40,9 +41,9 @@ describe('analyzeRuntimeParity', () => {
         backtestEntry('backtest-only', 200),
       ],
       replaySignalEvaluations: [],
-      replayTargets: [target],
+      replayTargets: [target, failedTarget],
       successfulTargetKeys: new Set(['TrendShift::BTCUSDT']),
-      replayErrors: [],
+      replayErrors: [{ ...failedTarget, message: 'Missing replay data' }],
       toleranceMs: 0,
     });
 
@@ -62,9 +63,9 @@ describe('analyzeRuntimeParity', () => {
           matched: 1,
           runtimeOnly: 0,
           backtestOnly: 1,
-          targets: 1,
+          targets: 2,
           compared: 1,
-          errors: 0,
+          errors: 1,
         },
       ],
     ]);
