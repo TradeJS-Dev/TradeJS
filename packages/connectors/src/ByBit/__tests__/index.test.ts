@@ -1488,6 +1488,58 @@ describe('ByBitConnectorCreator', () => {
     },
   );
 
+  it.each(['before setting leverage', 'when confirming leverage'] as const)(
+    'blocks an entry if Bybit returns no positions %s',
+    async (stage) => {
+      const symbol = 'FIDAUSDT';
+      const api = createLeverageApi(symbol);
+      const empty = { retCode: 0, result: { list: [] } };
+      if (stage === 'before setting leverage') {
+        api.getPositionInfo.mockResolvedValue(empty);
+      } else {
+        api.setLeverage.mockImplementationOnce(async () => {
+          api.getPositionInfo.mockResolvedValue(empty);
+          return { retCode: 0 };
+        });
+      }
+      const submitOrder = jest.fn();
+      mockedGetClient.mockResolvedValue(
+        Object.assign(new RestClientV5(), api, { submitOrder }),
+      );
+      mockedGetSymbolMeta.mockResolvedValue({
+        maxMarketOrderQty: 1000000,
+        minOrderQty: 1,
+        qtyStep: 1,
+        qtyPrecision: 0,
+        tickSize: 0.00001,
+        pricePrecision: 5,
+        minLeverage: 1,
+        maxLeverage: 20,
+        leverageStep: 0.01,
+      });
+      const connector = await ByBitConnectorCreator({ userName: 'alice' });
+      const signal = {} as Signal;
+      const accepted = await connector.placeOrder({
+        symbol,
+        price: 0.01265,
+        qty: 1075,
+        direction: 'LONG',
+        leverage: 20,
+        timestamp: 1,
+        signal,
+      });
+      expect(accepted).toBe(false);
+      expect(signal.orderFailureReason).toBe(
+        'BYBIT_LEVERAGE_POSITION_UNAVAILABLE',
+      );
+      expect(signal.orderLeverage).toBeUndefined();
+      expect(api.setLeverage).toHaveBeenCalledTimes(
+        stage === 'when confirming leverage' ? 1 : 0,
+      );
+      expect(submitOrder).not.toHaveBeenCalled();
+    },
+  );
+
   it('submits market order without TP/SL in the entry request', async () => {
     const client = {
       ...createLeverageApi(),

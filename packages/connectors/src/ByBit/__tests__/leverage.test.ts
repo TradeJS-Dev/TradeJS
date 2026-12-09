@@ -33,7 +33,7 @@ const fixture = () => {
     })),
     getPositionInfo: jest.fn(async () => ({
       retCode: 0,
-      result: { list: [{ ...position, leverage }] },
+      result: { list: [{ ...position, leverage }], nextPageCursor: '' },
     })),
     getActiveOrders: jest.fn(async () => ({
       retCode: 0,
@@ -144,6 +144,61 @@ describe('Bybit leverage preparation', () => {
     await expect(prepare()).resolves.toMatchObject({ effective: 10 });
   });
 
+  it('uses the active risk tier on a later page of positions for the symbol', async () => {
+    const { prepare, api, position } = fixture();
+    const active = {
+      ...position,
+      size: '1',
+      positionValue: '100',
+      leverage: '10',
+      riskId: 2,
+    };
+    api.getPositionInfo
+      .mockResolvedValueOnce({
+        retCode: 0,
+        result: {
+          list: [{ ...position, leverage: '10' }],
+          nextPageCursor: 'second',
+        },
+      })
+      .mockResolvedValueOnce({
+        retCode: 0,
+        result: { list: [active], nextPageCursor: '' },
+      });
+    await expect(prepare()).resolves.toMatchObject({
+      effective: 10,
+      reductionReason: 'risk_limit',
+    });
+    expect(api.getPositionInfo).toHaveBeenNthCalledWith(2, {
+      category: 'linear',
+      symbol: position.symbol,
+      cursor: 'second',
+    });
+  });
+
+  it('fails before changing leverage if position pagination is incomplete', async () => {
+    const { prepare, api } = fixture();
+    api.getPositionInfo.mockResolvedValue({
+      retCode: 0,
+      result: { list: [], nextPageCursor: 'same' },
+    });
+    await expect(prepare()).rejects.toThrow(
+      'BYBIT_LEVERAGE_POSITION_INCOMPLETE',
+    );
+    expect(api.getPositionInfo).toHaveBeenCalledTimes(2);
+    expect(api.setLeverage).not.toHaveBeenCalled();
+  });
+
+  it('preserves the exchange code when a position query is rejected', async () => {
+    const { prepare, api } = fixture();
+    api.getPositionInfo.mockResolvedValue({
+      retCode: 33004,
+      result: { list: [], nextPageCursor: '' },
+    });
+    await expect(prepare()).rejects.toThrow('BYBIT_LEVERAGE_POSITION_33004');
+    expect(api.setLeverage).not.toHaveBeenCalled();
+  });
+
   it('accepts not-modified only when the exchange confirms the desired leverage', async () => {
     const { prepare, api } = fixture();
     api.setLeverage.mockResolvedValue({ retCode: 110043 });
@@ -208,7 +263,7 @@ describe('Bybit leverage preparation', () => {
     const { prepare, api, position } = fixture();
     api.getPositionInfo.mockResolvedValueOnce({
       retCode: 0,
-      result: { list: [{ ...position, leverage: '' }] },
+      result: { list: [{ ...position, leverage: '' }], nextPageCursor: '' },
     });
     await expect(prepare()).rejects.toThrow('BYBIT_INVALID_POSITION_LEVERAGE');
     position.positionIdx = 1;

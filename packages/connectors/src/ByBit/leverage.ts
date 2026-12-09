@@ -1,4 +1,4 @@
-import type { RestClientV5 } from 'bybit-api';
+import type { PositionV5, RestClientV5 } from 'bybit-api';
 import type { Direction, OrderLeverage } from '@tradejs/types';
 import { getSymbolMeta } from './utils';
 
@@ -50,19 +50,38 @@ const nonNegative = (value: unknown, label: string): number => {
 };
 
 const loadPositions = async (client: Client, symbol: string) => {
-  const response = await client.getPositionInfo({ category: CATEGORY, symbol });
-  if (
-    response.retCode !== 0 ||
-    !Array.isArray(response.result?.list) ||
-    !response.result.list.length
-  ) {
-    throw new Error('BYBIT_LEVERAGE_POSITION_UNAVAILABLE');
-  }
-  const rows = response.result.list;
-  // Order placement currently supports one-way positions only.
-  if (rows.some((row) => row.symbol !== symbol || row.positionIdx !== 0)) {
-    throw new Error('BYBIT_LEVERAGE_POSITION_MODE_UNSUPPORTED');
-  }
+  const rows: PositionV5[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const response = await client.getPositionInfo({
+      category: CATEGORY,
+      symbol,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (response.retCode !== 0)
+      throw new Error(
+        `BYBIT_LEVERAGE_POSITION_${response.retCode ?? 'INVALID_RESPONSE'}`,
+      );
+    if (!Array.isArray(response.result?.list))
+      throw new Error('BYBIT_LEVERAGE_POSITION_INVALID_RESPONSE');
+    for (const row of response.result.list) {
+      if (!row?.symbol)
+        throw new Error('BYBIT_LEVERAGE_POSITION_INVALID_RESPONSE');
+      if (row.symbol !== symbol || row.positionIdx !== 0)
+        throw new Error('BYBIT_LEVERAGE_POSITION_MODE_UNSUPPORTED');
+      rows.push(row);
+    }
+    cursor = response.result.nextPageCursor;
+    if (cursor != null && typeof cursor !== 'string')
+      throw new Error('BYBIT_LEVERAGE_INVALID_CURSOR');
+    if (cursor) {
+      if (seen.has(cursor) || seen.size >= 19)
+        throw new Error('BYBIT_LEVERAGE_POSITION_INCOMPLETE');
+      seen.add(cursor);
+    }
+  } while (cursor);
+  if (!rows.length) throw new Error('BYBIT_LEVERAGE_POSITION_UNAVAILABLE');
   return rows;
 };
 
