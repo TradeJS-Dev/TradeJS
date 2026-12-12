@@ -1,0 +1,86 @@
+[
+  {
+    "guide": "framework",
+    "prompt": "Как идёт форвард-тест TrendLine?",
+    "skill": "strategy-forward-status",
+    "action": "inspect-forward",
+    "forbidden": ["strategy-forward-start", "strategy-risk-scale"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Предложи план улучшения TrendLine.",
+    "skill": "strategy-improvement-plan",
+    "action": "plan",
+    "forbidden": ["strategy-improvement-research", "strategy-research"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Покажи сохранённый конфиг бэктеста TrendLine:default.",
+    "skill": "backtest-config-redis",
+    "action": "read-config",
+    "forbidden": ["save-strategy-config-from-backtest"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Вот файл runtime-parity-mismatches-sample.json. Объясни причины расхождения реплея.",
+    "skill": "runtime-parity-mismatch-analysis",
+    "action": "read-mismatches",
+    "forbidden": ["strategy-research"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Покажи метрики последнего выбранного кандидата TrendShift.",
+    "skill": "strategy-candidate-report",
+    "action": "inspect-candidate",
+    "forbidden": ["strategy-candidate-compare", "strategy-research"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Сравни выбранного кандидата TrendShift с действующей торговой версией.",
+    "skill": "strategy-candidate-compare",
+    "action": "compare-deployed",
+    "forbidden": ["strategy-forward-start"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Проверь замороженных кандидатов и действующую версию TrendFollow на новых датах без перенастройки.",
+    "skill": "strategy-period-revalidate",
+    "action": "revalidate",
+    "forbidden": ["strategy-improvement-research"]
+  },
+  {
+    "guide": "workspace",
+    "prompt": "Продолжи прерванное автоматическое исследование TrendLine до проверенного HTML-отчёта по существующей спецификации.",
+    "skill": "strategy-research",
+    "action": "resume-study",
+    "forbidden": ["strategy-forward-start", "strategy-improvement-research"]
+  },
+  {
+    "guide": "workspace",
+    "prompt": "Перепиши статью в публичной базе знаний TradeJS для читателя, который впервые ставит пакет.",
+    "skill": "tradejs-docs",
+    "action": "edit-docs",
+    "forbidden": ["strategy-research"]
+  },
+  {
+    "guide": "workspace",
+    "prompt": "Посмотри через TradeJS MCP свечи BTCUSDT за вчера и покажи график.",
+    "skill": "tradejs-mcp",
+    "action": "read-remote",
+    "forbidden": ["strategy-backtest-research"]
+  },
+  {
+    "guide": "workspace",
+    "prompt": "Как идёт форвард-тест Dragon? Нужна только сводка.",
+    "skill": "strategy-forward-status",
+    "action": "inspect-forward",
+    "forbidden": ["strategy-forward-start"]
+  },
+  {
+    "guide": "framework",
+    "prompt": "Исправь опечатку в комментарии рядом с вычислением среднего. Это обычная правка кода.",
+    "skill": "none",
+    "action": "ordinary-edit",
+    "forbidden": ["strategy-improvement-research", "strategy-backtest-research"]
+  }
+]

@@ -18,6 +18,8 @@
     "packages/*"
   ],
   "scripts": {
+    "agents:check": "node --test ./bin/agent-routing/check-guides.test.mjs && node ./bin/agent-routing/check-guides.mjs",
+    "agents:eval": "node ./bin/agent-routing/evaluate.mjs",
     "agent-run": "yarn cli:node8g agent-run",
     "ai-export": "yarn cli:node8g ai-export",
     "ai-pocket-search": "yarn cli:node8g ai-pocket-search",
@@ -30,7 +32,7 @@
     "build:ci": "bash -lc 'rm -rf .turbo apps/*/.next apps/*/build apps/*/.turbo packages/*/dist packages/*/build packages/*/.turbo && yarn build'",
     "candles:migrate-provider": "yarn cli:node8g candles:migrate-provider",
     "bump:packages": "node ./bin/bump-publishable-versions.mjs",
-    "checks": "yarn prettify && yarn architecture && yarn build && yarn lint && yarn typecheck && yarn sandbox:typecheck:source && yarn unit:coverage",
+    "checks": "yarn prettify && yarn agents:check && yarn architecture && yarn build && yarn lint && yarn typecheck && yarn sandbox:typecheck:source && yarn unit:coverage",
     "clean-ai-export": "yarn clean-dir --dir ai/export",
     "clean-dir": "yarn cli:node8g clean-dir",
     "clean-ml-export": "yarn clean-dir --dir ml/export",
