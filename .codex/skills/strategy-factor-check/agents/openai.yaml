@@ -1,0 +1,4 @@
+interface:
+  display_name: "Сила сигнала относительно BTC"
+  short_description: "Сравнить группы монет по движению цены после сигнала"
+  default_prompt: "Проверь $strategy-factor-check для RelativeRotation на горизонтах 1, 4 и 12 свечей."

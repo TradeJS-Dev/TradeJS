@@ -1,0 +1,4 @@
+interface:
+  display_name: "Издержки входа"
+  short_description: "Разобрать цену исполнения заявки и комиссию в USDT"
+  default_prompt: "Используй $execution-shortfall для разбора одной заявки по отчёту калибровки."

@@ -299,6 +299,9 @@ the strategy explicitly. It compares frozen configurations and searches filters.
 Use \`$strategy-improvement-research\` to orchestrate a full
 bounded lineage, \`$strategy-backtest-research\` for one preregistered core
 experiment, and \`$ai-train-local-research\` for the frozen gate stage.
+Use \`$strategy-factor-check\` for relative strength versus BTC,
+\`$strategy-joint-loss\` for overlapping loss days, and
+\`$execution-shortfall\` to explain one entry's execution costs.
 AI-gate research uses outer 60/40 by timestamp groups: discover on all first
 60%, diagnose three temporal stability blocks inside development, and keep the
 last 40% sealed until candidate rules are frozen. Internal blocks are not

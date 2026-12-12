@@ -1,0 +1,4 @@
+interface:
+  display_name: "Совместные потери стратегий"
+  short_description: "Проверить, как часто совпадают худшие дни двух стратегий"
+  default_prompt: "Используй $strategy-joint-loss и сравни худшие дни двух выбранных вариантов TradeJS."

@@ -68,6 +68,9 @@ from TradeJS-Project. Ordinary framework edits use the engineering skills above.
 | `$ai-train-local-research` | Investigate deterministic gates, pockets, drawdown, cadence or gate vs LLM. |
 | `$strategy-candidate-report` | Show the last selected candidate and its saved metrics. |
 | `$strategy-candidate-compare` | Compare the selected candidate with the deployed composition. |
+| `$strategy-factor-check` | Check relative strength versus BTC across Bybit USDT contracts on cached bars. |
+| `$strategy-joint-loss` | Measure overlapping bad days for two frozen core variants. |
+| `$execution-shortfall` | Attribute one entry's price difference and fees from an execution calibration report. |
 | `$strategy-improvement-plan` | Propose an improvement plan from evidence. Planning ends before running experiments. |
 | `$strategy-improvement-research` | Research a new, bounded change to strategy source and its gate. |
 | `$strategy-research` | Run or resume an automatic study of fixed configurations through its verified report. |

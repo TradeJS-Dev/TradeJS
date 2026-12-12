@@ -31,6 +31,9 @@ set in `.codex/skills`. The supporting skills execute one bounded operation:
 - `$backtest-config-redis` and `$save-strategy-config-from-backtest` — read a
   research grid or explicitly promote it into the Git-owned Project;
 - `$runtime-parity-mismatch-analysis` — diagnose an existing parity artifact.
+- `$strategy-factor-check` — evaluate relative strength against BTC on cached Bybit USDT candles.
+- `$strategy-joint-loss` — measure simultaneous loss days in two completed core research runs.
+- `$execution-shortfall` — explain one observed entry's price difference and fees.
 
 The focused lifecycle skills own user-level decisions:
 
