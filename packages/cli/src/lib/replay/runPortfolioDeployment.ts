@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { PortfolioStrategyEntry, StrategyConfig } from '@tradejs/types';
 import {
   replayPortfolioStrategy,
+  type PortfolioReplayResearchOptions,
   type PortfolioReplayWindow,
 } from './portfolioStrategyReplay';
 
@@ -14,6 +15,7 @@ export async function runPortfolioDeployment({
   snapshotDirectory,
   projectRoot,
   output,
+  research,
 }: {
   entry: PortfolioStrategyEntry;
   config: StrategyConfig;
@@ -22,6 +24,7 @@ export async function runPortfolioDeployment({
   snapshotDirectory: string;
   projectRoot: string;
   output: string;
+  research?: PortfolioReplayResearchOptions;
 }) {
   const directory = path.resolve(projectRoot, snapshotDirectory);
   const window = JSON.parse(
@@ -45,6 +48,7 @@ export async function runPortfolioDeployment({
     connectorName,
     snapshotDirectory: directory,
     window,
+    research,
     progress: ({ time, offered, filled }) =>
       console.log('portfolio', new Date(time).toISOString(), offered, filled),
   });

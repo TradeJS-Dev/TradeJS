@@ -4,6 +4,7 @@ export {
   runCoreResearch,
   validateCoreResearchRunCommand,
 } from './coreResearch/orchestrator';
+export { summarizeCoreResearchTrades } from './coreResearch/metrics';
 export {
   loadCoreResearchSpec,
   prepareCoreResearch,

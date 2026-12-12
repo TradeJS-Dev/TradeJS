@@ -32,8 +32,8 @@ const quantile = (sorted: number[], probability: number) => {
 };
 
 const compareChronologicalTrades = (
-  left: CoreResearchTrade,
-  right: CoreResearchTrade,
+  left: CoreResearchMetricTrade,
+  right: CoreResearchMetricTrade,
 ) =>
   left.exitTimestamp - right.exitTimestamp ||
   (left.signalId < right.signalId
@@ -42,7 +42,14 @@ const compareChronologicalTrades = (
       ? 1
       : 0);
 
-export const orderCoreResearchTrades = (trades: CoreResearchTrade[]) => {
+export type CoreResearchMetricTrade = Pick<
+  CoreResearchTrade,
+  'netProfit' | 'signalId' | 'entryTimestamp' | 'exitTimestamp'
+>;
+
+export const orderCoreResearchTrades = <T extends CoreResearchMetricTrade>(
+  trades: T[],
+) => {
   for (let index = 1; index < trades.length; index += 1) {
     if (compareChronologicalTrades(trades[index - 1], trades[index]) > 0) {
       return [...trades].sort(compareChronologicalTrades);
@@ -52,7 +59,7 @@ export const orderCoreResearchTrades = (trades: CoreResearchTrade[]) => {
 };
 
 export const summarizeCoreResearchTrades = (
-  trades: CoreResearchTrade[],
+  trades: CoreResearchMetricTrade[],
   periodDays: number,
 ): CoreResearchMetrics => {
   const sorted = orderCoreResearchTrades(trades);

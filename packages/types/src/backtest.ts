@@ -414,6 +414,10 @@ export type TestThresholds = Record<keyof TestStat, MetricThreshold>;
 export type TestThresholdsKey = keyof TestThresholds;
 
 export interface TestConnector extends Connector {
+  /** Exact simulated cash change, including fees, funding and realized exits. */
+  getSimulationCashDelta?: () => number;
+  /** Native simulated funding settlement at an observed replay clock/price. */
+  settleSimulationFunding?: (candle: Candle) => void;
   getResult: () => Promise<TestingBoxResult>;
   checkTp: (candle: Candle) => Promise<void>;
   checkSl: (candle: Candle) => Promise<void>;

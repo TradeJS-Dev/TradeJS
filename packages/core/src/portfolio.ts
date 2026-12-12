@@ -7,6 +7,93 @@ import type {
   PortfolioReservation,
 } from '@tradejs/types';
 const DAY = 86_400_000;
+
+/** Monetary admission on normalized execution facts, before order submission. */
+export function assessPortfolioAdmission(input: {
+  cash: number;
+  feeRate: number;
+  shortInitialRiskLimit?: number;
+  held: readonly {
+    direction: 'LONG' | 'SHORT';
+    initialRisk: number;
+    notional: number;
+  }[];
+  entry: {
+    direction: 'LONG' | 'SHORT';
+    qty: number;
+    executionPrice: number;
+    originalStop: number;
+  };
+}) {
+  const { entry, held } = input;
+  const finite = (value: number) => Number.isFinite(value);
+  const valid =
+    finite(input.cash) &&
+    finite(input.feeRate) &&
+    input.feeRate >= 0 &&
+    (input.shortInitialRiskLimit === undefined ||
+      (finite(input.shortInitialRiskLimit) &&
+        input.shortInitialRiskLimit >= 0)) &&
+    [entry.qty, entry.executionPrice, entry.originalStop].every(
+      (value) => finite(value) && value > 0,
+    ) &&
+    (entry.direction === 'LONG'
+      ? entry.originalStop < entry.executionPrice
+      : entry.originalStop > entry.executionPrice) &&
+    held.every(
+      (position) =>
+        finite(position.initialRisk) &&
+        position.initialRisk > 0 &&
+        finite(position.notional) &&
+        position.notional > 0,
+    );
+  if (!valid)
+    return {
+      allowed: false,
+      reason: 'unknown-risk' as const,
+      initialRisk: null,
+      notional: null,
+    };
+  const initialRisk =
+    entry.qty * Math.abs(entry.executionPrice - entry.originalStop);
+  const notional = entry.qty * entry.executionPrice;
+  const allocated = held.reduce((sum, position) => sum + position.notional, 0);
+  const shortRisk = held.reduce(
+    (sum, position) =>
+      sum + (position.direction === 'SHORT' ? position.initialRisk : 0),
+    0,
+  );
+  if (
+    ![initialRisk, notional, allocated, shortRisk].every(finite) ||
+    initialRisk <= 0 ||
+    notional <= 0
+  )
+    return {
+      allowed: false,
+      reason: 'unknown-risk' as const,
+      initialRisk: null,
+      notional: null,
+    };
+  if (
+    entry.direction === 'SHORT' &&
+    input.shortInitialRiskLimit !== undefined &&
+    shortRisk + initialRisk > input.shortInitialRiskLimit + 1e-9
+  )
+    return {
+      allowed: false,
+      reason: 'short-risk-limit' as const,
+      initialRisk,
+      notional,
+    };
+  if (notional * (1 + input.feeRate) > input.cash - allocated + 1e-9)
+    return {
+      allowed: false,
+      reason: 'capital-limit' as const,
+      initialRisk,
+      notional,
+    };
+  return { allowed: true, reason: null, initialRisk, notional };
+}
 const positive = (v: unknown): v is number =>
   typeof v === 'number' && Number.isFinite(v) && v > 0;
 const record = (v: unknown): v is Record<string, unknown> =>

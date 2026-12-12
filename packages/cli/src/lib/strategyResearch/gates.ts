@@ -16,6 +16,26 @@ import type {
   StrategyResearchSpec,
 } from './types';
 
+export type GateDiscoverySpec = Pick<
+  StrategyResearchSpec,
+  'testSince' | 'minQuality'
+> & {
+  core: Pick<StrategyResearchSpec['core'], 'strategy'> & {
+    variants: readonly Pick<
+      StrategyResearchSpec['core']['variants'][number],
+      'resolvedConfig'
+    >[];
+  };
+  budget: Pick<StrategyResearchSpec['budget'], 'maxCombinations'>;
+  selection: Pick<
+    StrategyResearchSpec['selection'],
+    | 'minimumEvents'
+    | 'minimumProfitFactor'
+    | 'maximumEventShare'
+    | 'maximumSymbolShare'
+  >;
+};
+
 const roundStrict = (value: number, op: '<=' | '>=') => {
   if (value === 0) return 0;
   const step = 10 ** (Math.floor(Math.log10(Math.abs(value))) - 1);
@@ -52,8 +72,10 @@ const matches = (row: AiPocketSearchRow, rules: ResearchEntryPredicate[]) =>
   });
 
 export const discoverResearchGate = (
-  spec: StrategyResearchSpec,
-  dataset: ResearchDataset,
+  spec: GateDiscoverySpec,
+  dataset: Pick<ResearchDataset, 'rows'> & {
+    variant: Pick<ResearchDataset['variant'], 'id'>;
+  },
   jev?: 'enabled' | 'disabled',
 ): FrozenResearchGate => {
   const discovery = {} as Record<'LONG' | 'SHORT', AiPocketSearchResult>;

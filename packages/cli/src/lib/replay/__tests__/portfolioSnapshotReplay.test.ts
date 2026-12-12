@@ -8,6 +8,13 @@ import {
   visiblePortfolioHistory,
 } from '../portfolioSnapshot';
 import { runPortfolioDeployment } from '../runPortfolioDeployment';
+import { replayPortfolioStrategy } from '../portfolioStrategyReplay';
+import { createPortfolioResearchSelection } from '../portfolioResearchSelection';
+import {
+  summarizePortfolioRisk,
+  comparePortfolioRisk,
+  matchPortfolioRejectedEntries,
+} from '../portfolioRiskComparison';
 
 jest.mock(
   '../../../../../node/src/strategyHelpers/marketContextStages',
@@ -83,6 +90,391 @@ beforeEach(async () => {
 afterEach(async () => {
   jest.restoreAllMocks();
   await rm(projectRoot, { recursive: true, force: true });
+});
+
+const researchEntry = (
+  direction: 'LONG' | 'SHORT',
+  interval = '15',
+): PortfolioStrategyEntry => {
+  const config: StrategyConfig = {
+    ENV: 'PARITY',
+    MAKE_ORDERS: true,
+    INTERVAL: interval,
+    MAX_LOSS_VALUE: 10,
+    AI_ENABLED: false,
+    BACKTEST_ENTRY_DELAY_BARS: 0,
+  };
+  return {
+    kind: 'portfolio',
+    manifest: { name: 'ResearchFixture' },
+    defaults: config,
+    parseConfig: () => config,
+    resolveChildren: () => [
+      {
+        config,
+        entry: {
+          manifest: { name: 'ResearchChild' },
+          defaults: config,
+          parseConfig: () => config,
+          createCore:
+            ({ strategyApi }) =>
+            async (candle) => {
+              if (![start, first + 10 * step].includes(candle.timestamp))
+                return strategyApi.skip('NO_SIGNAL');
+              const position = await strategyApi.getCurrentPosition();
+              if (position) return strategyApi.skip('POSITION_EXISTS');
+              return strategyApi.entry({
+                direction,
+                runtime: { ai: { enabled: false }, ml: { enabled: false } },
+                orderPlan: {
+                  qty: 1,
+                  stopLossPrice: direction === 'SHORT' ? 110 : 50,
+                  takeProfits: [
+                    { price: direction === 'SHORT' ? 80 : 200, rate: 1 },
+                  ],
+                },
+              });
+            },
+        },
+      },
+    ],
+    execution: { feeRate: 0.001, slippageBps: 0, maxPositions: 2 },
+    selectEntries: ({ candidates }) => ({
+      ranked: [...candidates]
+        .sort((a, b) => a.symbol.localeCompare(b.symbol))
+        .map((c) => c.id),
+      pending: [],
+    }),
+    confirmEntry: () => null,
+  };
+};
+
+const researchReplay = (
+  entry: PortfolioStrategyEntry,
+  research: NonNullable<
+    Parameters<typeof replayPortfolioStrategy>[0]['research']
+  >,
+) =>
+  replayPortfolioStrategy({
+    entry,
+    config: entry.defaults,
+    userName: 'research-fixture',
+    connectorName: 'bybit',
+    snapshotDirectory: path.join(projectRoot, folder),
+    window,
+    research,
+  });
+
+it('vetoes SHORT before native fill and releases its exact initial risk after native stop closure', async () => {
+  const result = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+    shortInitialRiskLimitUsdt: 10,
+  });
+  expect(result.trades).toHaveLength(2);
+  expect(result.trades.every((t) => t.symbol === 'BTCUSDT')).toBe(true);
+  for (const trade of result.trades)
+    expect(trade.outcomeKnownAt).toBe(
+      trade.forcedClose ? end : trade.exit + step,
+    );
+  expect(result.research?.maxShortInitialRisk).toBe(10);
+  expect(result.research?.admissionEvents.filter((e) => !e.allowed)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        symbol: 'ETHUSDT',
+        reason: 'short-risk-limit',
+      }),
+    ]),
+  );
+  expect(result.research?.finalOpenPositions).toBe(0);
+  expect(result.research?.finalCashUsdt).toBeCloseTo(
+    10000 + result.trades.reduce((sum, t) => sum + t.pnl, 0),
+    8,
+  );
+});
+
+it('enforces shared capital instead of changing native quantities to fit', async () => {
+  const result = await researchReplay(researchEntry('LONG'), {
+    startingCapitalUsdt: 150,
+  });
+  expect(result.trades).toHaveLength(1);
+  expect(result.trades[0].qty).toBe(1);
+  expect(
+    result.research?.admissionEvents.some((e) => e.reason === 'capital-limit'),
+  ).toBe(true);
+});
+
+it('collects strategy exits in an empty offer batch and releases their risk before later entries', async () => {
+  const original = researchEntry('SHORT');
+  const entry: PortfolioStrategyEntry = {
+    ...original,
+    resolveChildren: (config) =>
+      original.resolveChildren(config).map((child) => ({
+        ...child,
+        entry: {
+          ...child.entry,
+          createCore: async (params) => {
+            const run = await child.entry.createCore(params);
+            return async (candle, context) =>
+              candle.timestamp === first + 8 * step
+                ? params.strategyApi.exit({ direction: 'SHORT' })
+                : run(candle, context);
+          },
+        },
+      })),
+  };
+  const result = await researchReplay(entry, {
+    startingCapitalUsdt: 10000,
+    shortInitialRiskLimitUsdt: 20,
+  });
+  expect(result.trades).toHaveLength(4);
+  expect(result.trades.filter((trade) => !trade.forcedClose)).toHaveLength(2);
+  expect(result.research?.finalOpenPositions).toBe(0);
+  expect(result.research?.finalCashUsdt).toBeCloseTo(9999.2, 8);
+});
+
+it('admits two simultaneous SHORT at 20 USDT and changes the accepted ticker only by same-batch ranking at 10', async () => {
+  const both = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+    shortInitialRiskLimitUsdt: 20,
+  });
+  expect(both.trades).toHaveLength(4);
+  expect(both.research?.maxShortInitialRisk).toBe(20);
+  const ranked = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+    shortInitialRiskLimitUsdt: 10,
+    selectEntries: ({ candidates }) => ({
+      ranked: [...candidates]
+        .sort((a, b) => b.symbol.localeCompare(a.symbol))
+        .map(({ id }) => id),
+      pending: [],
+    }),
+  });
+  expect(ranked.trades).toHaveLength(2);
+  expect(ranked.trades.every(({ symbol }) => symbol === 'ETHUSDT')).toBe(true);
+});
+
+it('reports native risk and excluded unlimited outcomes, removing the same contribution week from both portfolios', async () => {
+  const unlimited = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+  });
+  const limited = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+    shortInitialRiskLimitUsdt: 10,
+  });
+  const summary = summarizePortfolioRisk(limited);
+  expect(summary.cohorts.ALL.trades).toBe(2);
+  expect(summary.cohorts.LONG.trades).toBe(0);
+  expect(summary.cohorts.SHORT.pnl).toBe(summary.cohorts.ALL.pnl);
+  expect(summary.markedPnl).toBeCloseTo(summary.cohorts.ALL.pnl, 8);
+  expect(summary.maximumShortFilledRisk).toBe(10);
+  expect(summary.maximumShortReservedRisk).toBe(10);
+  expect(summary.skippedEntries).toBe(2);
+  const comparison = comparePortfolioRisk(unlimited, limited);
+  expect(comparison.incrementWithoutBestWeek).toBeCloseTo(0, 8);
+  expect(comparison.pnl).toBeCloseTo(
+    summary.cohorts.ALL.pnl -
+      unlimited.trades.reduce((value, trade) => value + trade.pnl, 0),
+    8,
+  );
+  const matched = matchPortfolioRejectedEntries(unlimited, limited);
+  expect(matched.rejected).toBe(2);
+  expect(matched.matched).toBe(2);
+  expect(matched.unmatched).toEqual([]);
+  expect(matched.matchedNetPnl).toBeCloseTo(
+    unlimited.trades
+      .filter(({ symbol }) => symbol === 'ETHUSDT')
+      .reduce((value, trade) => value + trade.pnl, 0),
+    8,
+  );
+  expect(() =>
+    comparePortfolioRisk(unlimited, {
+      ...limited,
+      research: {
+        ...limited.research!,
+        execution: { feeRate: 0.5, slippageBps: 0, funding: 'historical' },
+      },
+    }),
+  ).toThrow();
+});
+
+it('audits normalized native quantities and actual slipped fill risk before entry', async () => {
+  const entry = researchEntry('SHORT');
+  const result = await researchReplay(
+    { ...entry, execution: { ...entry.execution, slippageBps: 2 } },
+    {
+      startingCapitalUsdt: 10000,
+      shortInitialRiskLimitUsdt: 10,
+      instruments: Object.fromEntries(
+        symbols.map((symbol) => [
+          symbol,
+          {
+            provider: 'bybit',
+            symbol,
+            kind: 'perpetual',
+            assetClass: 'crypto',
+            universe: 'crypto',
+            status: 'trading',
+            venueMetadata: { qtyStep: '0.3', minOrderQty: '0.3' },
+          },
+        ]),
+      ),
+    },
+  );
+  expect(result.trades.length).toBeGreaterThan(0);
+  for (const trade of result.trades) {
+    expect(trade.qty).toBeCloseTo(0.9, 8);
+    expect(trade.entryPrice).toBeCloseTo(99.98, 8);
+    expect(trade.initialStopRisk).toBeCloseTo(9.018, 8);
+    expect(trade.nativeTradeResult?.netProfit).toBe(trade.pnl);
+  }
+  expect(result.research?.maxShortInitialRisk).toBeLessThanOrEqual(10);
+});
+
+it('applies frozen batch rules to closed M15 turnover, fails closed on missing breadth, and ignores future turnover', async () => {
+  const candles = path.join(projectRoot, folder, 'candles/15');
+  for (const symbol of symbols) {
+    const file = path.join(candles, symbol + '.bin');
+    const original = await readFile(file);
+    for (const row of symbol === 'ETHUSDT' ? [4, 10] : [5])
+      original.writeDoubleLE(
+        symbol === 'ETHUSDT' ? 200 : 1e6,
+        row * 80 + 5 * 8,
+      );
+    const prefix = Buffer.concat(
+      Array.from({ length: 20 }, () => original.subarray(0, 80)),
+    );
+    await writeFile(file, Buffer.concat([prefix, original]));
+  }
+  await writeFile(
+    path.join(candles, 'index.json'),
+    JSON.stringify(
+      Object.fromEntries(
+        symbols.map((symbol) => [symbol, { first: first - 20 * step, n: 32 }]),
+      ),
+    ),
+  );
+  const rules = {
+    LONG: null,
+    SHORT: [
+      {
+        path: 'additionalIndicators.portfolioResearch.marketBreadth',
+        op: '<=',
+        value: 0.74,
+      },
+      {
+        path: 'additionalIndicators.portfolioResearch.relativeTurnoverMedian20',
+        op: '>=',
+        value: 1.25,
+      },
+    ],
+  } as const;
+  const selection = (breadthAt?: (closedAt: number) => number) =>
+    createPortfolioResearchSelection({
+      order: 'short-relative-turnover',
+      rules: { LONG: rules.LONG, SHORT: [...rules.SHORT] },
+      breadthAt,
+    });
+  const missing = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+    selectEntries: selection(),
+  });
+  expect(missing.trades).toHaveLength(0);
+  const complete = await researchReplay(researchEntry('SHORT'), {
+    startingCapitalUsdt: 10000,
+    shortInitialRiskLimitUsdt: 10,
+    selectEntries: selection(() => 0.5),
+  });
+  expect(complete.trades).toHaveLength(2);
+  expect(complete.trades.every(({ symbol }) => symbol === 'ETHUSDT')).toBe(
+    true,
+  );
+});
+
+it('marks open losses using observed closes and reconciles final cash including native costs', async () => {
+  for (const symbol of symbols) {
+    const file = path.join(projectRoot, folder, 'candles/15', symbol + '.bin');
+    const bytes = await readFile(file);
+    for (const row of [6, 7]) {
+      bytes.writeDoubleLE(85, row * 80 + 2 * 8);
+      bytes.writeDoubleLE(90, row * 80 + 3 * 8);
+    }
+    await writeFile(file, bytes);
+  }
+  const result = await researchReplay(researchEntry('LONG'), {
+    startingCapitalUsdt: 10000,
+  });
+  expect(result.trades).toHaveLength(2);
+  expect(
+    Math.min(...result.research!.markedEquity.map(([, value]) => value)),
+  ).toBeLessThan(9981);
+  expect(result.research?.markedEquity.at(-1)?.[1]).toBeCloseTo(
+    10000 + result.trades.reduce((sum, t) => sum + t.pnl, 0),
+    8,
+  );
+});
+
+it('opens H1 only after its close and does not receive or pay funding from before entry', async () => {
+  for (const symbol of symbols)
+    await writeFile(
+      path.join(projectRoot, folder, 'funding', symbol + '.json.gz'),
+      gzipSync(
+        JSON.stringify({
+          symbol,
+          rates: [
+            [first, 0],
+            [first + 8 * step, 0.01],
+            [end, 0.01],
+          ],
+        }),
+      ),
+    );
+  const known: number[] = [];
+  const result = await researchReplay(researchEntry('LONG', '60'), {
+    startingCapitalUsdt: 10000,
+    onCapture: async (capture, { knownAt }) => {
+      await Promise.resolve();
+      expect(knownAt).toBe(capture.signal.timestamp + 4 * step);
+      known.push(knownAt);
+    },
+  });
+  expect(known).toEqual([first + 8 * step, first + 8 * step]);
+  expect(result.trades).toHaveLength(2);
+  expect(
+    result.trades.every(
+      (trade) =>
+        trade.entry === first + 8 * step &&
+        trade.exit === end &&
+        trade.forcedClose === true &&
+        trade.funding === 0,
+    ),
+  ).toBe(true);
+});
+
+it('settles native historical funding while positions are open and includes it in shared cash', async () => {
+  for (const symbol of symbols)
+    await writeFile(
+      path.join(projectRoot, folder, 'funding', symbol + '.json.gz'),
+      gzipSync(
+        JSON.stringify({
+          symbol,
+          rates: [
+            [first, 0],
+            [first + 7 * step, 0.01],
+            [end, 0.01],
+          ],
+        }),
+      ),
+    );
+  const result = await researchReplay(researchEntry('LONG'), {
+    startingCapitalUsdt: 10000,
+  });
+  expect(
+    result.trades.reduce((value, trade) => value + trade.funding, 0),
+  ).toBeCloseTo(2, 8);
+  expect(result.research?.finalCashUsdt).toBeCloseTo(9997.6, 8);
+  const summary = summarizePortfolioRisk(result);
+  expect(summary.markedPnl).toBeCloseTo(-2.4, 8);
+  expect(summary.markedMaxDrawdown).toBeCloseTo(2.4, 8);
 });
 
 it('exposes only revealed candles and slices funding to the replay window', () => {

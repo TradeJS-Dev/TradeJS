@@ -686,6 +686,10 @@ export const createTestConnector: TestConnectorCreator = (
       : undefined,
 
     getState: async () => state,
+    // Exact simulated cash, including entry fees and accrued historical funding.
+    // Read-only observation for shared-account replay; native accounting is unchanged.
+    getSimulationCashDelta: () => amount - INITIAL_BACKTEST_AMOUNT,
+    settleSimulationFunding: applyFunding,
     setState: async (newState: object) => {
       state = {
         ...state,

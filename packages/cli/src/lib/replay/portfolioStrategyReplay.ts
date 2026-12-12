@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import {
+  createPortfolioReplayAccount,
+  type ReplayAccountConfig,
+} from './portfolioReplayAccount';
+import {
   createDiskBacktestHistory,
   createTestConnector,
 } from '@tradejs/node/backtest';
@@ -12,12 +16,15 @@ import {
 import type {
   Connector,
   Direction,
+  InstrumentDescriptor,
   PortfolioEntryBatch,
   PortfolioEntryCandidate,
+  PortfolioEntrySelection,
   PortfolioStrategyEntry,
   Signal,
   Strategy,
   StrategyConfig,
+  TestTradeResult,
 } from '@tradejs/types';
 import { validatePortfolioSelection } from '../portfolio/selection';
 import { choosePortfolioEntries } from './portfolioSelection';
@@ -28,6 +35,7 @@ import {
 
 import {
   toPortfolioCandidate,
+  portfolioReplayDecisionKey,
   type PortfolioCapture,
 } from '../portfolio/candidate';
 
@@ -46,9 +54,24 @@ type ChildRuntime = {
   test: TestConnector;
   run: Strategy;
   minimumRR: Readonly<Record<Direction, number>>;
+  requestedRisk: number;
   capture?: (entry: Offer) => Promise<boolean>;
   position?: { signalId: string; delayed: boolean; risk: number };
+  executionOffer?: Offer;
+  uncertainSubmission?: { error: unknown };
 };
+
+export interface PortfolioReplayResearchOptions extends ReplayAccountConfig {
+  instruments?: Readonly<Record<string, InstrumentDescriptor>>;
+  selectEntries?: (
+    batch: PortfolioEntryBatch,
+    captures: readonly PortfolioCapture[],
+  ) => PortfolioEntrySelection | Promise<PortfolioEntrySelection>;
+  onCapture?: (
+    capture: PortfolioCapture,
+    context: { knownAt: number },
+  ) => void | Promise<void>;
+}
 
 export interface PortfolioReplayWindow {
   symbols: readonly string[];
@@ -87,6 +110,7 @@ export async function replayPortfolioStrategy({
   snapshotDirectory,
   window,
   progress,
+  research,
 }: {
   entry: PortfolioStrategyEntry;
   config: StrategyConfig;
@@ -95,7 +119,19 @@ export async function replayPortfolioStrategy({
   snapshotDirectory: string;
   window: PortfolioReplayWindow;
   progress?: (event: { time: number; offered: number; filled: number }) => void;
+  research?: PortfolioReplayResearchOptions;
 }) {
+  if (research) {
+    assert.ok(
+      Number.isFinite(research.startingCapitalUsdt) &&
+        research.startingCapitalUsdt > 0,
+    );
+    assert.ok(
+      research.shortInitialRiskLimitUsdt === undefined ||
+        (Number.isFinite(research.shortInitialRiskLimitUsdt) &&
+          research.shortInitialRiskLimitUsdt >= 0),
+    );
+  }
   const children = entry.resolveChildren(config);
   return withReplayStrategyManifests(
     children.map(({ entry }) => entry),
@@ -116,6 +152,43 @@ export async function replayPortfolioStrategy({
       const history = createDiskBacktestHistory(snapshotDirectory);
       const replayKey = `portfolio-replay:${entry.manifest.name}:${start}:${end}`;
       const { feeRate, slippageBps, maxPositions } = entry.execution;
+      const account = research
+        ? createPortfolioReplayAccount(research, feeRate)
+        : undefined;
+      const syncCash = (runtime: ChildRuntime) => {
+        if (!account) return;
+        assert.ok(
+          runtime.test.getSimulationCashDelta,
+          'Native cash observation is unavailable',
+        );
+        account.syncCash(
+          `${runtime.name}:${runtime.symbol}`,
+          runtime.test.getSimulationCashDelta(),
+        );
+      };
+      const reserve = (
+        offer: Offer,
+        qty: number,
+        price: number,
+        timestamp: number,
+        phase: 'pending' | 'submit',
+      ) => {
+        if (!account) return true;
+        const { candidate, runtime } = offer;
+        syncCash(runtime);
+        return account.reserve({
+          signalId: candidate.id,
+          decisionKey: portfolioReplayDecisionKey(offer.captured),
+          symbol: runtime.symbol,
+          direction: candidate.direction,
+          timestamp,
+          phase,
+          qty,
+          price,
+          originalStop: candidate.stop,
+          requestedRisk: runtime.requestedRisk,
+        });
+      };
       try {
         const primary = tape.candles(15);
         const tables = new Map([[15, primary]]);
@@ -181,6 +254,7 @@ export async function replayPortfolioStrategy({
               );
             const rates = funding.get(symbol)!;
             const test = createTestConnector(offlineConnector, {
+              instrument: research?.instruments?.[symbol],
               aiEnabled: true,
               fastMode: true,
               fundingRates: rates,
@@ -218,6 +292,7 @@ export async function replayPortfolioStrategy({
               availableAt,
               test,
               executionTime: availableAt,
+              requestedRisk: Number(executionConfig.MAX_LOSS_VALUE),
               minimumRR: {
                 LONG: Number(executionConfig.LONG?.minRiskRatio),
                 SHORT: Number(executionConfig.SHORT?.minRiskRatio),
@@ -238,6 +313,9 @@ export async function replayPortfolioStrategy({
                 ethData: warm('ETHUSDT'),
                 connector: test,
                 async selectReplayEntry(captured) {
+                  await research?.onCapture?.(captured, {
+                    knownAt: runtime.executionTime + step,
+                  });
                   const candidate = toPortfolioCandidate(
                     captured,
                     name,
@@ -247,18 +325,71 @@ export async function replayPortfolioStrategy({
                 },
               }),
             };
-            if (ratio > 1) {
+            if (ratio > 1 || research) {
               const { placeOrder, closePosition } = test;
               test.placeOrder = (order) =>
                 placeOrder({
                   ...order,
-                  timestamp: Math.max(order.timestamp, runtime.executionTime),
+                  timestamp: Math.max(
+                    order.timestamp,
+                    runtime.executionTime + (research ? step : 0),
+                  ),
                 });
               test.closePosition = (order) =>
                 closePosition({
                   ...order,
-                  timestamp: Math.max(order.timestamp, runtime.executionTime),
+                  timestamp: Math.max(
+                    order.timestamp,
+                    runtime.executionTime + (research ? step : 0),
+                  ),
                 });
+            }
+            if (research) {
+              const nativePlaceOrder = test.placeOrder;
+              const rejected = new Error(
+                'RESEARCH_PORTFOLIO_ADMISSION_REJECTED',
+              );
+              test.placeOrder = async (order) => {
+                const offer = runtime.executionOffer;
+                assert.ok(offer, 'Research order without captured decision');
+                let beforeSubmitCompleted = false;
+                try {
+                  const accepted = await nativePlaceOrder({
+                    ...order,
+                    beforeSubmit: async (facts) => {
+                      assert.ok(
+                        typeof facts.executionPrice === 'number',
+                        'Missing normalized execution price',
+                      );
+                      if (
+                        !reserve(
+                          offer,
+                          facts.qty,
+                          facts.executionPrice,
+                          Math.max(
+                            order.timestamp,
+                            runtime.executionTime + step,
+                          ),
+                          'submit',
+                        )
+                      )
+                        throw rejected;
+                      await order.beforeSubmit?.(facts);
+                      beforeSubmitCompleted = true;
+                    },
+                  });
+                  if (!accepted) account?.release(offer.candidate.id);
+                  else account?.confirmFill(offer.candidate.id);
+                  syncCash(runtime);
+                  return accepted;
+                } catch (error) {
+                  if (error === rejected) return false;
+                  if (!beforeSubmitCompleted)
+                    account?.release(offer.candidate.id);
+                  else runtime.uncertainSubmission = { error };
+                  throw error;
+                }
+              };
             }
             const existing = starting.get(ready);
             if (existing) existing.push(runtime);
@@ -280,6 +411,13 @@ export async function replayPortfolioStrategy({
           qty: number;
           entryPrice: number;
           requestedRisk: number;
+          signalId?: string;
+          decisionKey?: string;
+          originalStop?: number;
+          initialStopRisk?: number;
+          nativeTradeResult?: TestTradeResult;
+          forcedClose?: boolean;
+          outcomeKnownAt?: number;
           exception: boolean;
           delayed: boolean;
           earlyExit: boolean;
@@ -292,7 +430,7 @@ export async function replayPortfolioStrategy({
         let delayedFilled = 0;
         let maxOpenPositions = 0;
 
-        const collect = async (runtime: ChildRuntime) => {
+        const collect = async (runtime: ChildRuntime, forcedClose = false) => {
           for (const record of await runtime.test.drainMlResultsBatch()) {
             const result = record.tradeResult;
             const position = runtime.position;
@@ -302,6 +440,28 @@ export async function replayPortfolioStrategy({
             );
             runtime.position = undefined;
             occupied.delete(runtime.symbol);
+            const allocation = account?.allocation(position.signalId);
+            const researchFacts = research
+              ? (() => {
+                  assert.ok(
+                    allocation,
+                    'Closed position without risk reservation',
+                  );
+                  return {
+                    signalId: position.signalId,
+                    decisionKey: allocation.decisionKey,
+                    originalStop: allocation.originalStop,
+                    initialStopRisk: allocation.initialRisk,
+                    nativeTradeResult: result,
+                    forcedClose,
+                    outcomeKnownAt:
+                      result.exitTimestamp +
+                      (result.exitReason === 'exit' ? 0 : step),
+                  };
+                })()
+              : {};
+            account?.release(position.signalId);
+            syncCash(runtime);
             trades.push({
               strategy: runtime.name,
               symbol: runtime.symbol,
@@ -315,6 +475,7 @@ export async function replayPortfolioStrategy({
               qty: result.qty,
               entryPrice: result.entryPrice,
               requestedRisk: position.risk,
+              ...researchFacts,
               exception: position.delayed,
               delayed: position.delayed,
               earlyExit: false,
@@ -354,7 +515,10 @@ export async function replayPortfolioStrategy({
               minNetRewardToRisk: runtime.minimumRR[candidate.direction],
               config,
             });
-            if (!sized || !checkCapacity(runtime.symbol)) continue;
+            if (!sized || !checkCapacity(runtime.symbol)) {
+              account?.release(candidate.id);
+              continue;
+            }
             assert.ok(
               Number.isFinite(sized.qty) &&
                 sized.qty > 0 &&
@@ -362,16 +526,24 @@ export async function replayPortfolioStrategy({
                 sized.risk > 0,
             );
             const { signal, decision } = captured;
-            assert.ok(
-              await runtime.test.placeOrder({
+            runtime.executionOffer = { captured, candidate, runtime };
+            let placed: boolean;
+            try {
+              placed = await runtime.test.placeOrder({
                 symbol: runtime.symbol,
                 price: openingPrice,
                 qty: sized.qty,
                 direction: candidate.direction,
                 timestamp: time,
                 signal,
-              }),
-            );
+              });
+            } finally {
+              runtime.executionOffer = undefined;
+            }
+            if (!placed) {
+              account?.release(candidate.id);
+              continue;
+            }
             assert.ok(
               await runtime.test.setTakeProfits({
                 symbol: runtime.symbol,
@@ -392,6 +564,19 @@ export async function replayPortfolioStrategy({
             if (!runtime.position) continue;
             await runtime.test.checkExits(marketBar(runtime.symbol, index)!);
             await collect(runtime);
+            if (research && runtime.position) {
+              const candle = marketBar(runtime.symbol, index)!;
+              assert.ok(
+                runtime.test.settleSimulationFunding,
+                'Native funding settlement is unavailable',
+              );
+              runtime.test.settleSimulationFunding({
+                ...candle,
+                timestamp: time + step,
+                open: candle.close,
+              });
+              syncCash(runtime);
+            }
           }
 
           if (index < last - 1) {
@@ -415,7 +600,6 @@ export async function replayPortfolioStrategy({
                   }
                 }),
               async (offers) => {
-                if (!offers.length) return;
                 for (const runtime of live) {
                   if (
                     runtime.position &&
@@ -424,6 +608,7 @@ export async function replayPortfolioStrategy({
                     await collect(runtime);
                   }
                 }
+                if (!offers.length) return;
                 const batch: PortfolioEntryBatch = {
                   closedAt: time + step,
                   candidates: offers.map(({ entry: offer }) => offer.candidate),
@@ -434,7 +619,12 @@ export async function replayPortfolioStrategy({
                         : undefined,
                   },
                 };
-                const selection = entry.selectEntries(batch);
+                const selection = research?.selectEntries
+                  ? await research.selectEntries(
+                      batch,
+                      offers.map(({ entry: offer }) => offer.captured),
+                    )
+                  : entry.selectEntries(batch);
                 validatePortfolioSelection(batch, selection, step);
                 offered += selection.ranked.length + selection.pending.length;
                 const byId = new Map(
@@ -447,6 +637,26 @@ export async function replayPortfolioStrategy({
                 );
                 for (const { candidateId, confirmAt } of selection.pending) {
                   if (confirmAt >= end) continue;
+                  const pendingOffer = byId.get(candidateId)!.entry;
+                  const plannedPrice =
+                    pendingOffer.captured.decision.entryContext.prices
+                      .currentPrice;
+                  const adversePrice =
+                    plannedPrice *
+                    (1 +
+                      ((pendingOffer.candidate.direction === 'LONG' ? 1 : -1) *
+                        slippageBps) /
+                        10000);
+                  if (
+                    !reserve(
+                      pendingOffer,
+                      pendingOffer.captured.decision.orderPlan.qty,
+                      adversePrice,
+                      batch.closedAt,
+                      'pending',
+                    )
+                  )
+                    continue;
                   if (!pending.has(confirmAt)) pending.set(confirmAt, []);
                   pending.get(confirmAt)!.push(byId.get(candidateId)!.entry);
                 }
@@ -461,7 +671,15 @@ export async function replayPortfolioStrategy({
                     await runtime.test.getPosition(runtime.symbol),
                     null,
                   );
-                  const outcome = await offer.submit();
+                  runtime.executionOffer = offer.entry;
+                  let outcome: string | Signal;
+                  try {
+                    outcome = await offer.submit();
+                  } finally {
+                    runtime.executionOffer = undefined;
+                  }
+                  if (runtime.uncertainSubmission)
+                    throw runtime.uncertainSubmission.error;
                   if (await runtime.test.getPosition(runtime.symbol)) {
                     claim(
                       runtime,
@@ -480,6 +698,24 @@ export async function replayPortfolioStrategy({
             );
           }
           maxOpenPositions = Math.max(maxOpenPositions, occupied.size);
+          if (research) {
+            let unrealized = 0;
+            for (const runtime of live) {
+              if (!runtime.position) continue;
+              syncCash(runtime);
+              const position = await runtime.test.getPosition(runtime.symbol);
+              const candle = marketBar(runtime.symbol, index);
+              assert.ok(
+                position && candle,
+                'Missing mark for an open position',
+              );
+              unrealized +=
+                position.qty *
+                (candle.close - position.price) *
+                (position.direction === 'LONG' ? 1 : -1);
+            }
+            account?.mark(time + step, unrealized);
+          }
           if ((index - first + 1) % (7 * 96) === 0)
             progress?.({ time, offered, filled });
         }
@@ -490,12 +726,16 @@ export async function replayPortfolioStrategy({
           const candle = marketBar(runtime.symbol, last - 1)!;
           await runtime.test.closePosition({
             ...position,
-            timestamp: candle.timestamp,
+            timestamp: research ? end : candle.timestamp,
             price: candle.close,
           });
-          await collect(runtime);
+          await collect(runtime, true);
         }
         assert.equal(trades.length, filled);
+        const accountResult = account?.finish(
+          end,
+          trades.reduce((sum, trade) => sum + trade.pnl, 0),
+        );
         trades.sort(
           (a, b) =>
             a.exit - b.exit ||
@@ -509,6 +749,18 @@ export async function replayPortfolioStrategy({
           strategy: entry.manifest.name,
           trades,
           stats: { filled, delayedFilled, maxOpenPositions },
+          ...(accountResult
+            ? {
+                research: {
+                  ...accountResult,
+                  execution: {
+                    feeRate,
+                    slippageBps,
+                    funding: 'historical' as const,
+                  },
+                },
+              }
+            : {}),
         };
       } finally {
         releaseStrategyIndicatorsReplayCache(replayKey);

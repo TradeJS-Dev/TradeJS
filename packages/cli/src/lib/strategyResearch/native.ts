@@ -10,6 +10,7 @@ import type {
   Connector,
   ConnectorCreator,
   Interval,
+  Signal,
 } from '@tradejs/types';
 import { getData, setData, redisKeys } from '@tradejs/infra/redis';
 import {
@@ -78,6 +79,41 @@ const nativeConfig = (
   BACKTEST_PRICE_MODE: 'open',
   BACKTEST_ENTRY_DELAY_BARS: spec.core.execution.entryDelayBars ?? 1,
 });
+
+/** One native signal-time projection for ordinary and shared-portfolio research. */
+export const evaluateResearchSignal = async (
+  signal: Signal,
+  minQuality: number,
+  featurePaths?: readonly string[],
+) => {
+  const originalPayload = buildAiPayload(signal);
+  const payload = buildResearchEntryPayload(signal, originalPayload);
+  const analysis = await runAiPromptLocal(signal, { payload: originalPayload });
+  const gateContext = getDeterministicAiGateContext(originalPayload);
+  const features = collectAiPocketFeatures({
+    payload,
+    featurePolicy: 'causal-stationary',
+    featureProfile: 'all',
+  });
+  for (const key of Object.keys(features))
+    if (
+      !key.startsWith('additionalIndicators.') ||
+      features[key] == null ||
+      (featurePaths && !featurePaths.includes(key))
+    )
+      delete features[key];
+  return {
+    payload,
+    features,
+    modelCandidate:
+      !Array.isArray(gateContext?.structuralHardBlockReasons) ||
+      !gateContext.structuralHardBlockReasons.length,
+    aiApproved:
+      analysis.direction === signal.direction &&
+      Number(analysis.quality) >= minQuality,
+    quality: typeof analysis.quality === 'number' ? analysis.quality : null,
+  };
+};
 
 /** Streaming log, argument-array spawn, process-group timeout, no shell. */
 export const runResearchCommand = async (parameters: {
@@ -856,25 +892,12 @@ export const createNativeStrategyResearchBackend = (parameters: {
                 baseContext: snapshot.baseContext,
               };
             }
-            const originalPayload = buildAiPayload(signal);
-            const payload = buildResearchEntryPayload(signal, originalPayload);
-            const analysis = await runAiPromptLocal(signal, {
-              payload: originalPayload,
-            });
-            const gateContext = getDeterministicAiGateContext(originalPayload);
-            const features = collectAiPocketFeatures({
-              payload,
-              featurePolicy: 'causal-stationary',
-              featureProfile: 'all',
-            });
-            // Only direct, signal-time payload paths can be executed by a frozen policy.
-            for (const key of Object.keys(features))
-              if (
-                !key.startsWith('additionalIndicators.') ||
-                features[key] == null ||
-                (spec.featurePaths && !spec.featurePaths.includes(key))
-              )
-                delete features[key];
+            const evaluated = await evaluateResearchSignal(
+              signal,
+              spec.minQuality,
+              spec.featurePaths,
+            );
+            const { payload, features } = evaluated;
             featureValues += Object.keys(features).length;
             if (featureValues > 5_000_000)
               throw new Error('Research feature memory budget exceeded');
@@ -913,14 +936,9 @@ export const createNativeStrategyResearchBackend = (parameters: {
               direction: row.direction,
               profit: trade.netProfit,
               profitableTrade: trade.netProfit > 0,
-              modelCandidate:
-                !Array.isArray(gateContext?.structuralHardBlockReasons) ||
-                !gateContext.structuralHardBlockReasons.length,
-              aiApproved:
-                analysis.direction === row.direction &&
-                Number(analysis.quality) >= spec.minQuality,
-              quality:
-                typeof analysis.quality === 'number' ? analysis.quality : null,
+              modelCandidate: evaluated.modelCandidate,
+              aiApproved: evaluated.aiApproved,
+              quality: evaluated.quality,
               features,
             });
             if (discoveryOnly) {

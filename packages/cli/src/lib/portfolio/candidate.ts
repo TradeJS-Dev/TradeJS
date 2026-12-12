@@ -7,6 +7,23 @@ export type PortfolioCapture = Parameters<
   NonNullable<StrategyCreatorParams['selectReplayEntry']>
 >[0];
 
+/** Native signal IDs are random; compare identical decision facts across runs. */
+export function portfolioReplayDecisionKey({
+  signal,
+  decision,
+}: PortfolioCapture) {
+  return JSON.stringify([
+    signal.strategy,
+    signal.symbol,
+    signal.direction,
+    signal.timestamp,
+    decision.code ?? null,
+    decision.orderPlan.qty,
+    decision.orderPlan.stopLossPrice,
+    decision.orderPlan.takeProfits.map(({ price, rate }) => [price, rate]),
+  ]);
+}
+
 export function toPortfolioCandidate(
   { signal, decision, reason, approved }: PortfolioCapture,
   strategy: string,
