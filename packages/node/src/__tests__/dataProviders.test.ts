@@ -28,6 +28,10 @@ import {
   providerGaps,
 } from '../providers/selection';
 
+jest.mock('@tradejs/infra/timescale/client', () => ({
+  ...jest.requireActual('@tradejs/infra/timescale/client'),
+  readNewsArchive: async () => ({ schemaVersion: 1, events: [], coverage: [] }),
+}));
 jest.mock('@tradejs/infra/dataProviders', () => ({
   __esModule: true,
   ...jest.requireActual('@tradejs/infra/dataProviders'),
@@ -209,6 +213,14 @@ it('shares a frozen window across symbols, projects zero and verifies exact repl
   await expect(resolveDataFrame(replay, 1001)).rejects.toThrow(
     'Missing provider evidence',
   );
+  expected.set(1000, {
+    ...first.decision,
+    snapshot: await snapshot(project()),
+  });
+  await expect(resolveDataFrame(replay, 1000)).rejects.toThrow(
+    'different project',
+  );
+  expect(read).toHaveBeenCalledTimes(1);
   expected.set(1000, { ...first.decision, manifestHash: 'tampered' });
   await expect(resolveDataFrame(replay, 1000)).rejects.toThrow('mismatch');
   const observed = await resolveDataFrame(
@@ -513,4 +525,107 @@ it('publishes only complete windows and reads coverage without network calls', a
   expect(publish).toHaveBeenCalledTimes(1);
   expect((await providerCoverage(q)).subjects[0].gaps).toEqual([]);
   expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it('sends visible revisions to a calendar only, isolates observation and requires an explicit active news binding', async () => {
+  const root = project();
+  fs.writeFileSync(
+    path.join(root, 'node_modules', 'plugin-demo', 'index.js'),
+    `
+    module.exports.dataProviderEntries=[{id:'demo',apiVersion:1,datasets:[{
+      id:'demo.flow',kind:'news',subject:{kind:'global'},schemaVersion:1,projectionVersion:1,
+      revisionHistory:true,lookbackMs:100,lookaheadMs:100,maxAgeMs:100,
+      resources:{},parseParams:p=>p,async *collect(){},
+      project({rows,coverage}){
+        const provider='trading-economics',metric={metric:'core_cpi_mom',period:'2025-02',unit:'percent'};
+        return {schemaVersion:2,coverage:coverage.map(c=>({...c,provider,start:c.from,end:c.to})),
+          events:rows.map(r=>({provider,eventId:r.key,type:'us.cpi',revision:r.revision,precision:'minute',
+          status:r.state,availableAt:r.availableAt,provenance:r.provenance,proof:r.proof,
+          timeZone:'America/New_York',eventDay:'2025-03-12',url:'https://example.invalid',
+          scheduledAt:r.scheduledAt,publishedAt:r.publishedAt,release:{...metric,forecast:r.value.usd},
+          ...(r.state==='published'?{facts:[{...metric,actual:0.3}]}:{})
+        }))};
+      }
+    }]}];
+  `,
+  );
+  const event = (
+    time: number,
+    revision: number,
+    state: 'scheduled' | 'cancelled' | 'published',
+  ): DataObservation => ({
+    ...row(time, revision, 0.2),
+    kind: 'event',
+    scheduledAt: 980,
+    publishedAt: state === 'published' ? 980 : null,
+    state,
+  });
+  const rows = [
+    event(950, 1, 'scheduled'),
+    event(990, 2, 'published'),
+    event(1001, 3, 'cancelled'),
+    {
+      ...event(960, 4, 'scheduled'),
+      key: 'history',
+      provenance: 'reconstructed' as const,
+    },
+  ];
+  const read = jest
+    .spyOn(db, 'readProviderArchive')
+    .mockResolvedValue({ coverage: [{ ...coverage, to: 1200 }], rows });
+  const snap = await snapshot(root);
+  const active = {
+    name: 'Demo',
+    contextRequirements: {
+      dataProviders: [{ ...input, fields: [] }],
+      core: ['news'],
+    },
+  } as StrategyManifest;
+  const run = { inputs: [input], snapshot: snap };
+  await expect(
+    createDataPlan(
+      root,
+      'BTCUSDT',
+      {
+        ...active,
+        contextRequirements: { ...active.contextRequirements, core: [] },
+      },
+      run,
+    ),
+  ).rejects.toThrow('Undeclared');
+  const current = await resolveDataFrame(
+    await createDataPlan(root, 'BTCUSDT', active, run),
+    1000,
+  );
+  expect(current.news[0].events.map((e) => e.revision)).toEqual([1, 2]);
+  expect(current.providers).toEqual({});
+  expect(current.news[0].cacheKey).toBeTruthy();
+  const observation = await createDataPlan(root, 'BTCUSDT', undefined, {
+    ...run,
+    inputs: [{ ...input, mode: 'observe' }],
+  });
+  const report = await resolveDataFrame(observation, 1000);
+  expect(report.news).toEqual([]);
+  expect(report.signalDecision.inputs).toEqual({});
+  const comparison = report.decision.inputs[input.dataset].newsComparison!;
+  expect(comparison.baseline.coreCpiSurprisePp).toBeNull();
+  expect(comparison.enriched.coreCpiSurprisePp).toBeCloseTo(0.1);
+  const cancelled = await resolveDataFrame(observation, 1001);
+  expect(
+    cancelled.decision.inputs[input.dataset].newsComparison?.enriched
+      .recentType,
+  ).toBeNull();
+  read.mockResolvedValue({
+    coverage: [coverage],
+    rows: [{ ...rows[0], proof: '' }],
+  });
+  const invalid = await resolveDataFrame(
+    await createDataPlan(root, 'BTCUSDT', active, {
+      ...run,
+      snapshot: { ...snap },
+    }),
+    1000,
+  );
+  expect(invalid.blocked).toBe('DATA_PROVIDER_UNAVAILABLE:demo.flow');
+  expect(invalid.news).toEqual([]);
 });

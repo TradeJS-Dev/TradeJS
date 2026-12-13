@@ -16,7 +16,7 @@ import {
 
 const basket = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
 const cache = new Map<
-  number,
+  string,
   { expires: number; value: Promise<NewsContext> }
 >();
 const reactionCache = new Map<
@@ -41,23 +41,28 @@ function cached<K, V>(
   return value;
 }
 
-function marketSnapshot(asOf: number, extra: readonly NewsArchive[]) {
+export type NewsSource = NewsArchive & { cacheKey?: string };
+function marketSnapshot(asOf: number, extra: readonly NewsSource[]) {
+  const history = extra.some((n) => n.schemaVersion === 2);
   const load = async () => {
     const archive = await readNewsArchive(
       asOf,
       asOf - NEWS_PUBLICATION_LOOKBACK,
       asOf + NEWS_LOOKAHEAD,
+      ...(history ? ([true] as const) : []),
     ).catch(() => ({ schemaVersion: 1 as const, events: [], coverage: [] }));
     return buildNewsSnapshot(
       {
-        ...archive,
+        schemaVersion: history ? 2 : 1,
         events: [...archive.events, ...extra.flatMap((n) => n.events)],
         coverage: [...archive.coverage, ...extra.flatMap((n) => n.coverage)],
       },
       asOf,
     );
   };
-  return extra.length ? load() : cached(cache, asOf, 512, load);
+  if (extra.some((n) => !n.cacheKey)) return load();
+  const key = JSON.stringify([asOf, ...extra.map((n) => n.cacheKey)]);
+  return cached(cache, key, 512, load);
 }
 
 async function reaction(symbol: string, before: number, after: number) {
@@ -78,7 +83,7 @@ async function reaction(symbol: string, before: number, after: number) {
 export async function loadNewsContext(
   asOf: number,
   symbol: string,
-  extra: readonly NewsArchive[] = [],
+  extra: readonly NewsSource[] = [],
 ): Promise<NewsContext> {
   const snapshot = await marketSnapshot(asOf, extra);
   const window = newsReactionWindow(snapshot);

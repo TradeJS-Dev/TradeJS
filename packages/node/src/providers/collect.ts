@@ -188,11 +188,28 @@ export async function collectProvider(
       )
     )
       throw Error('Invalid or repeated data provider page');
-    size += Buffer.byteLength(JSON.stringify(p));
+    const page = structuredClone(p);
+    if (ds.kind === 'news' && ds.revisionHistory) {
+      // An unchanged row is deduplicated in storage. Keep its confirmation
+      // on the batch so an empty response cannot refresh an old countdown.
+      for (const c of page.coverage)
+        c.confirmedKeys = page.rows
+          .filter(
+            (r) =>
+              r.kind === 'event' &&
+              r.subject === c.subject &&
+              r.provenance === c.provenance &&
+              r.scheduledAt !== null &&
+              r.scheduledAt >= c.from &&
+              r.scheduledAt < c.to,
+          )
+          .map((r) => r.key);
+    }
+    size += Buffer.byteLength(JSON.stringify(page));
     if (size > 64 * 1024 * 1024 || pages.length >= 10000)
       throw Error('Provider window too large; split the range');
     if (p.cursor !== null) cursors.add(p.cursor);
-    pages.push(structuredClone(p));
+    pages.push(page);
   }
   if (!pages.at(-1)?.complete || !pages.some((p) => p.coverage.length))
     throw Error('Incomplete provider coverage');
@@ -238,11 +255,13 @@ export async function providerCoverage(
       (c) => c.availableAt <= asOf && c.provenance !== 'reconstructed',
     );
     const matching = ds.schedule ? matchingScheduleWindows(visible) : visible;
-    const live = ds.schedule
+    const trackChecks =
+      ds.schedule || (ds.kind === 'news' && ds.revisionHistory);
+    const live = trackChecks
       ? matching.filter((c) => asOf - c.availableAt <= ds.maxAgeMs)
       : matching;
     const latest = matching.reduce(
-      (t, c) => Math.max(ds.schedule ? c.availableAt : c.to, t),
+      (t, c) => Math.max(trackChecks ? c.availableAt : c.to, t),
       0,
     );
     subjects.push({

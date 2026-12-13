@@ -13,7 +13,7 @@ import type {
   DataStatus,
   DataBinding,
   StrategyManifest,
-  NewsArchive,
+  DataObservation,
 } from '@tradejs/types';
 import { loadDataProviders, providerScope, resolveDataInputs } from './catalog';
 import {
@@ -23,6 +23,11 @@ import {
   subjectAt,
   utcDayMs,
 } from './selection';
+import { validateNewsArchive } from '@tradejs/infra/timescale/client';
+import {
+  loadNewsContext,
+  type NewsSource,
+} from '../strategyHelpers/newsContext';
 import { selectSchedule } from './schedule';
 
 type Resolved = ReturnType<typeof resolveDataInputs>[number];
@@ -69,12 +74,13 @@ export async function createDataPlan(
     : run.snapshot === undefined
       ? await prepareDataSnapshot(root)
       : run.snapshot;
-  if (snapshot && snapshot.scope !== (await providerScope(root)))
+  const scope = await providerScope(root);
+  if (snapshot && snapshot.scope !== scope)
     throw Error('Provider snapshot belongs to a different project');
   const features = resolved.flatMap(({ dataset, input, fields }) =>
     input.mode === 'observe' ? [] : providerAiFeatures(dataset, fields),
   );
-  return { resolved, snapshot, symbol, features, run };
+  return { resolved, scope, snapshot, symbol, features, run };
 }
 type Plan = Awaited<ReturnType<typeof createDataPlan>>;
 const windows = new WeakMap<
@@ -174,11 +180,34 @@ async function decisionWindows(plan: Plan, t: number) {
   return result;
 }
 
+function calendarHistory(
+  rows: readonly DataObservation[],
+  t: number,
+  from: number,
+  to: number,
+  diagnostic: boolean,
+) {
+  const visible = rows.filter(
+    (r) =>
+      r.kind === 'event' &&
+      r.availableAt <= t &&
+      (r.publishedAt === null || r.publishedAt <= t) &&
+      (diagnostic || r.provenance !== 'reconstructed'),
+  );
+  const keys = new Set(
+    visible.flatMap((r) => {
+      const time = r.kind === 'event' ? r.scheduledAt ?? r.publishedAt : null;
+      return time !== null && time >= from && time <= to ? [r.key] : [];
+    }),
+  );
+  return visible.filter((r) => keys.has(r.key));
+}
+
 async function project(
   plan: Plan,
   { entry, subject, archive, group }: DecisionWindow,
   t: number,
-): Promise<{ slice: DataSlice; news?: NewsArchive }> {
+): Promise<{ slice: DataSlice; news?: NewsSource }> {
   const { dataset: ds, input, fields, mappingHash } = entry;
   const periodEnd = group?.ends.size ? Math.max(...group.ends) : undefined;
   const base = {
@@ -225,9 +254,11 @@ async function project(
           diagnostic,
         )
       : undefined;
-    const rows =
-      schedule?.rows ??
-      selectProviderRows(archive.rows, t, from, to, diagnostic);
+    const history = ds.kind === 'news' && ds.revisionHistory;
+    const rows = history
+      ? calendarHistory(archive.rows, t, from, to, diagnostic)
+      : schedule?.rows ??
+        selectProviderRows(archive.rows, t, from, to, diagnostic);
     const revisionHash = providerHash({
       input,
       subject,
@@ -256,18 +287,33 @@ async function project(
       return absent('partial', revisionHash);
     if (providerGaps(coverage, from, to).length)
       return absent('partial', revisionHash);
-    const reader = freeze({ asOf: t, subject, rows });
+    const reader = freeze({
+      asOf: t,
+      subject,
+      rows,
+      ...(history ? { coverage } : {}),
+    });
     const params = Object.freeze({ ...input.params });
     if (ds.kind === 'news') {
       const news = ds.project(reader, params);
+      validateNewsArchive(news);
       if (
-        news.schemaVersion !== 1 ||
+        news.schemaVersion !== (history ? 2 : 1) ||
+        news.coverage.some((c) => (c.availableAt ?? 0) > t) ||
         news.events.some((e) => !(e.availableAt <= t))
       )
         throw Error('Invalid news projection');
       return {
         slice: { ...base, revisionHash, status: 'available', missing: {} },
-        news,
+        news: {
+          ...news,
+          cacheKey: providerHash({
+            snapshot: plan.snapshot,
+            packageName: entry.packageName,
+            input,
+            revisionHash,
+          }),
+        },
       };
     }
     if (ds.kind !== 'features') return absent('unavailable');
@@ -320,21 +366,39 @@ export async function resolveDataFrame(
   const expected = plan.run.expected?.get(t);
   if (plan.run.expected && !expected)
     throw Error('Missing provider evidence at ' + t);
+  if (expected?.snapshot && expected.snapshot.scope !== plan.scope)
+    throw Error('Provider evidence belongs to a different project');
   if (expected) plan = { ...plan, snapshot: expected.snapshot };
   const inputs: Record<string, DataSlice> = {},
     providers: Record<string, DataSlice> = {};
-  const news: NewsArchive[] = [];
+  const news: NewsSource[] = [];
+  const observed = new Map<string, NewsSource>();
   let blocked: string | undefined;
   for (const window of await decisionWindows(plan, t)) {
     const { input } = window.entry;
     const result = await project(plan, window, t);
     inputs[input.dataset] = result.slice;
-    if (input.mode === 'observe') continue;
+    if (input.mode === 'observe') {
+      if (result.news) observed.set(input.dataset, result.news);
+      continue;
+    }
     if (result.news) news.push(result.news);
     if (window.entry.dataset.kind === 'features')
       providers[input.dataset] = result.slice;
     if (input.mode === 'required' && result.slice.status !== 'available')
       blocked ??= 'DATA_PROVIDER_UNAVAILABLE:' + input.dataset;
+  }
+  for (const [id, source] of observed) {
+    const baseline = await loadNewsContext(t, plan.symbol, news);
+    const enriched = await loadNewsContext(t, plan.symbol, [...news, source]);
+    inputs[id] = {
+      ...inputs[id],
+      newsComparison: {
+        baseline: { ...baseline.features },
+        enriched: { ...enriched.features },
+        conflicts: [...(enriched.releaseConflicts ?? [])],
+      },
+    };
   }
   const evidence = {
     asOf: t,

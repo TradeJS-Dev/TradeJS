@@ -278,3 +278,223 @@ test('groups reports by story and only discloses sources already available', () 
   expect(expired.worldStories).toBeUndefined();
   expect(expired.worldEvents).toEqual([confirmation]);
 });
+
+const measurement = {
+  metric: 'core_cpi_mom',
+  period: '2025-02',
+  unit: 'percent',
+};
+const forecast: NewsEvent = {
+  ...event,
+  provider: 'trading-economics',
+  eventId: '1234',
+  availableAt: ts - 600000,
+  release: { ...measurement, forecast: 0.2 },
+};
+const actual: NewsEvent = {
+  ...forecast,
+  status: 'published',
+  revision: 2,
+  publishedAt: ts,
+  availableAt: ts + 60000,
+  release: { ...measurement, forecast: 0.6 },
+  facts: [{ ...measurement, actual: 0.3 }],
+};
+const calendar = (events: NewsEvent[], asOf = ts + 60000) =>
+  buildNewsSnapshot({ schemaVersion: 2, events, coverage: [] }, asOf);
+test('freezes the first actual and the final strictly pre-release forecast', () => {
+  const previous = {
+    ...forecast,
+    revision: 1,
+    availableAt: ts - 3600000,
+    release: { ...measurement, forecast: 0.1 },
+  };
+  const simultaneous = {
+    ...forecast,
+    revision: 3,
+    availableAt: ts,
+    release: { ...measurement, forecast: 0.9 },
+  };
+  const correction = {
+    ...actual,
+    revision: 5,
+    availableAt: ts + 120000,
+    facts: [{ ...measurement, actual: 0.4 }],
+  };
+  const revisions = [
+    correction,
+    previous,
+    simultaneous,
+    { ...forecast, revision: 2 },
+    { ...actual, revision: 4 },
+  ];
+  expect(calendar(revisions, ts - 1).events[0]).not.toHaveProperty('facts');
+  expect(calendar(revisions, ts + 59999).features.coreCpiSurprisePp).toBeNull();
+  for (const at of [ts + 60000, ts + 120000]) {
+    const ctx = calendar(revisions, at);
+    expect(ctx.features.coreCpiSurprisePp).toBeCloseTo(0.1);
+    expect(ctx.events).toHaveLength(1);
+    expect(ctx.events[0].facts?.[0].actual).toBe(0.3);
+    expect(newsReactionWindow(ctx)).toBeNull();
+  }
+  expect(
+    calendar(revisions, ts + 86400000).features.coreCpiSurprisePp,
+  ).toBeNull();
+  expect(calendar([simultaneous, actual]).features.surprise).toBeNull();
+  expect(
+    calendar([
+      { ...forecast, release: { ...measurement, forecast: null } },
+      actual,
+    ]).features.surprise,
+  ).toBeNull();
+  expect(
+    calendar([...revisions, { ...forecast, status: 'cancelled', revision: 6 }])
+      .events,
+  ).toEqual([]);
+});
+test('matches official facts by metric and period, retaining the agency time and first actual', () => {
+  const official = {
+    ...release,
+    publishedAt: ts - 30000,
+    facts: [
+      { ...measurement, actual: 0.3 },
+      { ...measurement, metric: 'cpi_mom', actual: 0.6 },
+    ],
+  };
+  const correction = {
+    ...official,
+    revision: 3,
+    availableAt: ts + 30000,
+    facts: [{ ...measurement, actual: 0.4 }],
+  };
+  const ctx = calendar([correction, official, forecast, actual]);
+  expect(ctx.events).toHaveLength(1);
+  expect(ctx.events[0]).toMatchObject({
+    provider: 'bls',
+    publishedAt: ts - 30000,
+  });
+  expect(ctx.features.coreCpiSurprisePp).toBeCloseTo(0.1);
+  expect(
+    calendar([official, { ...forecast, availableAt: ts - 30000 }, actual])
+      .features.surprise,
+  ).toBeNull();
+  expect(
+    calendar([official, forecast]).events[0].facts?.[0].consensus,
+  ).toBeUndefined();
+  const conflict = calendar([
+    official,
+    forecast,
+    { ...actual, facts: [{ ...measurement, actual: 0.9 }] },
+  ]);
+  expect(conflict.releaseConflicts).toEqual(['us.cpi:core_cpi_mom:2025-02']);
+  expect(conflict.features.coreCpiSurprisePp).toBeNull();
+  expect(
+    calendar([forecast, actual, { ...actual, eventId: 'other' }]).events,
+  ).toHaveLength(0);
+  expect(
+    calendar([
+      forecast,
+      actual,
+      {
+        ...official,
+        facts: [{ ...measurement, period: '2025-01', actual: 0.1 }],
+      },
+    ]).events,
+  ).toHaveLength(2);
+});
+test('keeps unconfirmed day precision out of countdown and BTC reaction', () => {
+  const dayOnly = {
+    ...actual,
+    precision: 'day' as const,
+    publishedAt: null,
+    scheduledAt: null,
+  };
+  expect(
+    newsReactionWindow(calendar([forecast, dayOnly], ts + 3600000)),
+  ).toBeNull();
+  expect(
+    calendar([{ ...forecast, precision: 'day', scheduledAt: null }], ts - 1)
+      .features.minutesToRelease,
+  ).toBeNull();
+});
+
+test('keeps simultaneous headline and core readings distinct and ignores an ambiguous measurement', () => {
+  const headline = {
+    ...release,
+    provider: 'bls' as const,
+    eventId: 'z-headline',
+    facts: [{ ...measurement, metric: 'cpi_mom', actual: 0.6 }],
+  };
+  const official = {
+    ...release,
+    eventId: 'a-core',
+    facts: [{ ...measurement, actual: 0.3 }],
+  };
+  const ctx = calendar([official, headline, forecast, actual]);
+  expect(ctx.events).toHaveLength(2);
+  expect(ctx.features.coreCpiSurprisePp).toBeCloseTo(0.1);
+  expect(
+    ctx.events.find((e) => e.eventId === 'z-headline')?.facts?.[0].consensus,
+  ).toBeUndefined();
+  const invalid = calendar([
+    forecast,
+    actual,
+    { ...official, facts: [{ ...measurement, unit: 'points', actual: 0.3 }] },
+  ]);
+  expect(invalid.releaseConflicts).toHaveLength(1);
+  expect(invalid.features.coreCpiSurprisePp).toBeNull();
+  const remapped = calendar([
+    forecast,
+    {
+      ...actual,
+      release: { ...measurement, period: '2025-01', forecast: 0.2 },
+    },
+  ]);
+  expect(remapped.releaseConflicts).toHaveLength(1);
+  expect(remapped.features.coreCpiSurprisePp).toBeNull();
+});
+test.each([
+  [
+    'us.employment',
+    'nonfarm_payrolls_change',
+    'jobs',
+    175000,
+    160000,
+    'payrollsSurpriseJobs',
+    15000,
+  ],
+  [
+    'us.fomc.decision',
+    'target_rate_upper',
+    'percent',
+    4.5,
+    4.25,
+    'policyRateSurprisePp',
+    0.25,
+  ],
+  ['us.pce', 'core_pce_mom', 'percent', 0.2, 0.3, 'corePceSurprisePp', -0.1],
+] as const)(
+  'projects %s surprises and preserves baseline coverage',
+  (type, metric, unit, value, prior, field, expected) => {
+    const reading = {
+      metric,
+      unit,
+      period: type === 'us.fomc.decision' ? 'meeting-3' : '2025-02',
+    };
+    const ctx = calendar([
+      { ...forecast, type, release: { ...reading, forecast: prior } },
+      {
+        ...actual,
+        type,
+        release: { ...reading, forecast: null },
+        facts: [{ ...reading, actual: value }],
+      },
+    ]);
+    expect(ctx.features[field]).toBeCloseTo(expected);
+    expect(ctx.status).toBe('unavailable');
+    expect(ctx.coverage).toEqual([]);
+    expect(
+      newsReactionWindow(calendar([forecast, actual], ts + 900000)),
+    ).toEqual({ before: ts - 900000, after: ts });
+  },
+);

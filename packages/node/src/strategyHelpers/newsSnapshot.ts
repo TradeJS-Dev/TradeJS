@@ -5,6 +5,7 @@ import {
   type NewsEvent,
   type WorldNewsStory,
 } from '@tradejs/types';
+import { mergeNewsReleases } from './newsReleases';
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -34,6 +35,13 @@ export function buildNewsSnapshot(
     if ((latest.get(key)?.revision ?? 0) < event.revision)
       latest.set(key, event);
   }
+  const releaseConflicts =
+    archive.schemaVersion === 2
+      ? mergeNewsReleases(
+          archive.events.filter((e) => e.availableAt <= asOf),
+          latest,
+        )
+      : [];
   const localDays = new Map<string, string>();
   const relevant = [...latest.values()]
     .filter((event) => {
@@ -113,24 +121,46 @@ export function buildNewsSnapshot(
   const untimed = events.find(
     (e) => e.status === 'scheduled' && e.precision === 'day',
   );
+  const releaseTime = recent?.publishedAt ?? 0;
   const fact = recent?.facts?.find(
-    (f) => f.consensus && f.consensus.availableAt < recent.publishedAt!,
+    (f) => f.consensus && f.consensus.availableAt < releaseTime,
   );
+  // A headline and a core reading may arrive as separate events. Do
+  // not let lexical ordering pick the metric or combine reporting periods.
+  const readings =
+    archive.schemaVersion === 2 && recent
+      ? events
+          .filter(
+            (e) =>
+              e.status === 'published' &&
+              e.type === recent.type &&
+              e.publishedAt === recent.publishedAt,
+          )
+          .flatMap((e) => e.facts ?? [])
+      : recent?.facts;
   const surpriseFor = (metric: string, unit: string) => {
-    const measurement = recent?.facts?.find(
+    const matches = readings?.filter(
       (f) =>
         f.metric === metric &&
         f.unit === unit &&
         f.consensus &&
-        f.consensus.availableAt < recent.publishedAt!,
+        f.consensus.availableAt < releaseTime,
     );
+    const measurement =
+      archive.schemaVersion === 2 && matches?.length !== 1
+        ? undefined
+        : matches?.[0];
     return measurement?.consensus
       ? measurement.actual - measurement.consensus.value
       : null;
   };
   const coveredAt = (provider: NewsEvent['provider']) =>
     archive.coverage.some(
-      (c) => c.provider === provider && c.start <= asOf && asOf < c.end,
+      (c) =>
+        c.provider === provider &&
+        (c.availableAt ?? 0) <= asOf &&
+        c.start <= asOf &&
+        asOf < c.end,
     );
   const coverage = providers.filter(coveredAt);
   const worldCoverage = WORLD_NEWS_PROVIDERS.filter(coveredAt);
@@ -140,7 +170,7 @@ export function buildNewsSnapshot(
       coverage.length === providers.length
         ? 'available'
         : coverage.length ||
-            events.length ||
+            events.some((e) => e.provider !== 'trading-economics') ||
             worldEvents.length ||
             worldCoverage.length
           ? 'partial'
@@ -151,6 +181,10 @@ export function buildNewsSnapshot(
     ...(worldStories.size ? { worldStories: [...worldStories.values()] } : {}),
     ...(worldCoverage.length ? { worldCoverage } : {}),
     coverage,
+    ...(coveredAt('trading-economics')
+      ? { providerCoverage: ['trading-economics' as const] }
+      : {}),
+    ...(releaseConflicts.length ? { releaseConflicts } : {}),
     features: {
       recentType: recent?.type ?? null,
       upcomingType: next?.type ?? untimed?.type ?? null,
