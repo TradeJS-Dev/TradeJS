@@ -96,6 +96,7 @@ export const recordRuntimeTradeOpen = async (params: {
   runtimeConfigId?: string;
   strategyRevision?: string;
   runtimeLineage?: RuntimeLineage;
+  dataDecision?: RuntimeTradeRecord['dataDecision'];
 }) => {
   const { userName } = params;
   if (!userName) {

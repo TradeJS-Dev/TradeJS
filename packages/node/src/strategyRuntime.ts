@@ -1,3 +1,8 @@
+import {
+  createDataPlan,
+  resolveDataFrame,
+  type DataFrame,
+} from './providers/decision';
 import { entryLifecycleEnabled } from './diagnostics/entryLifecycle';
 import { intervalToMs } from '@tradejs/core/data';
 import {
@@ -39,6 +44,7 @@ import { resolveStrategyPolicyProfile } from './strategy/policyProfiles';
 import { getTradejsProjectCwd, loadTradejsConfig } from './tradejsConfig';
 import { resolveStrategyConfig } from './strategyHelpers/config';
 import type {
+  BaseStrategyContextSnapshot,
   CreateStrategyCore,
   KlineChartData,
   KlineChartItem,
@@ -170,6 +176,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
     strategyRevision,
     entriesPaused = false,
     runtimeLineage,
+    dataRun,
     runtimeConfigSnapshot,
     data,
     btcData,
@@ -326,6 +333,45 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         ? { userName, deploymentId, accountId, connectorName }
         : undefined;
     const strategyManifest = resolveManifest(strategyName);
+    const bindings = runtimeLineage?.dataInputs ?? dataRun?.bindings;
+    if (dataRun?.diagnostic && env !== 'BACKTEST')
+      throw Error('Reconstructed provider data requires a diagnostic backtest');
+    const inputs =
+      bindings?.map(
+        ({ dataset, schemaVersion, projectionVersion, mode, params }) => ({
+          dataset,
+          schemaVersion,
+          projectionVersion,
+          mode,
+          params,
+        }),
+      ) ?? dataRun?.inputs;
+    const plan = inputs?.length
+      ? await createDataPlan(
+          projectRoot,
+          symbol,
+          strategyManifest,
+          { ...dataRun, inputs },
+          bindings,
+        )
+      : undefined;
+    let frame: DataFrame | undefined;
+    function addProviders(
+      base: BaseStrategyContextSnapshot,
+      current?: DataFrame,
+    ): BaseStrategyContextSnapshot {
+      if (!current || !Object.keys(current.providers).length) return base;
+      const { providers: _old, ...descriptors } =
+        Object.getOwnPropertyDescriptors(base);
+      return Object.create(Object.getPrototypeOf(base), {
+        ...descriptors,
+        providers: {
+          value: current.providers,
+          enumerable: true,
+          configurable: true,
+        },
+      });
+    }
     const requestedPolicyProfileId =
       policyProfileId ??
       (typeof config.POLICY_PROFILE_ID === 'string'
@@ -723,12 +769,14 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         interval: decisionInterval,
       }) => {
         if (!baseContext) return undefined;
+        baseContext = addProviders(baseContext, frame);
         if (coreContextRequirements.has('news')) {
           baseContext = withNewsContext(
             baseContext,
             await loadNewsContext(
               candle.timestamp + intervalToMs(decisionInterval),
               decisionSymbol,
+              ...(frame?.news.length ? ([frame.news] as const) : []),
             ),
           );
         }
@@ -1010,6 +1058,11 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       if (delayedEntrySignal) {
         return delayedEntrySignal;
       }
+      if (plan)
+        frame = await resolveDataFrame(
+          plan,
+          candle.timestamp + (primaryIntervalMs ?? intervalToMs('15')),
+        );
       const market: HookCandleMarket = {
         candle,
         btcCandle,
@@ -1216,6 +1269,18 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       });
       const signal = decision.signal;
       if (signal) {
+        if (frame?.active) {
+          signal.dataDecision = frame.signalDecision;
+          signal.providerFeatures = frame.features;
+          const base =
+            signal.additionalIndicators?.baseContext ??
+            (await strategyApi.getDecisionBaseContext());
+          if (base)
+            signal.additionalIndicators = {
+              ...signal.additionalIndicators,
+              baseContext: addProviders(base, frame),
+            };
+        }
         if (coreContextRequirements.has('news')) {
           const { news } = (await strategyApi.getDecisionBaseContext()) ?? {};
           const base = signal.additionalIndicators?.baseContext;
@@ -1260,6 +1325,24 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             runtimeLineage?.maxLossValue ??
             (config as Record<string, unknown>).MAX_LOSS_VALUE,
         });
+      }
+      if (frame?.blocked) {
+        const reason = frame.blocked;
+        if (signal) {
+          signal.orderStatus = 'skipped';
+          signal.orderSkipReason = reason;
+          signal.allocatorDecision = buildRuntimeAdmissionDecision({
+            status: 'rejected',
+            reason,
+          });
+          await selectReplayEntry?.({
+            decision,
+            signal,
+            approved: false,
+            reason,
+          });
+        }
+        return signal ?? reason;
       }
       const entry = buildHookEntry({
         decision,
@@ -1462,6 +1545,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         'beforeEntryGate',
         decisionManifest?.hooks?.beforeEntryGate,
         {
+          ...(frame?.active ? { providers: frame.providers } : {}),
           ctx: decisionHookCtx,
           market,
           decision,
@@ -1651,10 +1735,30 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             minAiQuality: runtime.ai?.minQuality ?? 4,
           });
           if (confirmation) {
+            const confirmed = plan
+              ? await resolveDataFrame(
+                  plan,
+                  confirmation.timestamp,
+                  signal.dataDecision?.manifestHash,
+                )
+              : undefined;
+            if (confirmed?.blocked) return confirmed.blocked;
+            if (confirmed?.active) {
+              prepared.signal.dataDecision = confirmed.signalDecision;
+              const base = prepared.signal.additionalIndicators?.baseContext;
+              if (base)
+                prepared.signal.additionalIndicators = {
+                  ...prepared.signal.additionalIndicators,
+                  baseContext: addProviders(base, confirmed),
+                };
+            }
             const gate = await invokeGateHooks(
               'beforeEntryGate',
               manifest?.hooks?.beforeEntryGate,
               {
+                ...(confirmed?.active
+                  ? { providers: confirmed.providers }
+                  : {}),
                 ctx: hookCtx,
                 market,
                 decision: prepared,
@@ -1703,7 +1807,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
     }
 
     const resolvedDetectorKey = detectorKey?.(config);
-    if (resolvedDetectorKey && detectorNoSignalSkipReason) {
+    if (!plan && resolvedDetectorKey && detectorNoSignalSkipReason) {
       const canFastAdvanceDetectorNoSignal =
         env === 'BACKTEST' &&
         getProjectHookList('onBar').length === 0 &&

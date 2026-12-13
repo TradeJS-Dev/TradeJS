@@ -32,6 +32,11 @@ const buildBaseAiPayload = (signal: Signal): AiPayload => {
   const { jevEvidence: _jevEvidence, ...signalAdditionalIndicators } = toRecord(
     signal.additionalIndicators,
   );
+  const base = toRecord(signalAdditionalIndicators.baseContext);
+  if (base.providers) {
+    const { providers: _providers, ...other } = base;
+    signalAdditionalIndicators.baseContext = other;
+  }
   const additionalIndicators = {
     ...signalAdditionalIndicators,
     marketContext: buildAiMarketContext(signal),
@@ -110,6 +115,9 @@ export const buildAiPayloadByStrategy = (signal: Signal): AiPayload => {
       ),
   );
   const definitions = [
+    ...(signal.providerFeatures ??
+      frozen?.definitions.filter((d) => d.id.startsWith('providers.')) ??
+      []),
     ...(hasNews ? NEWS_AI_FEATURES : []),
     ...(hasReferenceMarkets ? REFERENCE_MARKET_AI_FEATURES : []),
     ...(hasPortfolio ? PORTFOLIO_AI_FEATURES : []),

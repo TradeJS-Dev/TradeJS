@@ -14,6 +14,7 @@ import {
   type Test,
   type TestingBoxResult,
 } from '@tradejs/types';
+import { createHash } from 'node:crypto';
 import { appendAiDatasetRow } from '@tradejs/infra/ai';
 import { appendCoreResearchTraceEvent } from '@tradejs/infra/coreResearch';
 import {
@@ -189,9 +190,34 @@ export const createBacktestSession = async ({
     executionCostModel,
     fundingRates,
   });
+  let dataSummary: TestingBoxResult['dataSummary'];
+  const dataRun = test.dataRun
+    ? {
+        ...test.dataRun,
+        onDecision: (decision: import('@tradejs/types').DataDecision) => {
+          dataSummary ??= {
+            decisions: 0,
+            hash: '',
+            statuses: {},
+            last: decision,
+          };
+          dataSummary.decisions++;
+          dataSummary.last = decision;
+          dataSummary.hash = createHash('sha256')
+            .update(dataSummary.hash + decision.manifestHash)
+            .digest('hex');
+          for (const [id, slice] of Object.entries(decision.inputs)) {
+            const counts = (dataSummary.statuses[id] ??= {});
+            counts[slice.status] = (counts[slice.status] ?? 0) + 1;
+          }
+          test.dataRun?.onDecision?.(decision);
+        },
+      }
+    : undefined;
   const strategy = (await monitor.run('strategy init', () =>
     strategyCreator({
       userName: test.userName,
+      ...(dataRun ? { dataRun } : {}),
       connectorName: test.connectorName,
       universe: test.universe ?? 'crypto',
       assetClass: test.assetClass ?? instrument?.assetClass,
@@ -256,9 +282,17 @@ export const createBacktestSession = async ({
       return;
     }
     if (replayEvaluations) {
-      replayEvaluations.push(
-        buildReplayEvaluation({ signal, test, interval, candle }),
-      );
+      const evaluation = buildReplayEvaluation({
+        signal,
+        test,
+        interval,
+        candle,
+      });
+      const decision =
+        (typeof signal === 'object' && signal?.dataDecision) ||
+        dataSummary?.last;
+      if (decision) evaluation.dataDecision = decision;
+      replayEvaluations.push(evaluation);
     }
     if (
       signal &&
@@ -543,10 +577,16 @@ export const createBacktestSession = async ({
         ? {
             ...result,
             warningCounts,
+            ...(dataSummary ? { dataSummary } : {}),
             inlineReplaySignalEvaluations: replayEvaluations,
             researchTraceSummary,
           }
-        : { ...result, warningCounts, researchTraceSummary };
+        : {
+            ...result,
+            warningCounts,
+            researchTraceSummary,
+            ...(dataSummary ? { dataSummary } : {}),
+          };
     },
   };
 };

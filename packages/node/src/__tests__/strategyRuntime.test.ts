@@ -3,6 +3,10 @@ jest.mock('@tradejs/infra/timescale/candles', () => ({
   ...jest.requireActual('@tradejs/infra/timescale/candles'),
   getReferenceCandlePrices: async () => [],
 }));
+jest.mock('../providers/catalog', () => ({
+  __esModule: true,
+  ...jest.requireActual('../providers/catalog'),
+}));
 const mockLoadNewsContext = jest.fn();
 jest.mock('../strategyHelpers/newsContext', () => ({
   ...jest.requireActual('../strategyHelpers/newsContext'),
@@ -308,6 +312,7 @@ const makeRuntime = async (
     accountId?: string;
     deploymentId?: string;
     policyProfileId?: string;
+    dataRun?: import('@tradejs/types').DataRun;
     runtimeLineage?: RuntimeLineage;
     entriesPaused?: boolean;
     selectReplayEntry?: jest.Mock;
@@ -351,6 +356,7 @@ const makeRuntime = async (
     deploymentId: options.deploymentId,
     policyProfileId: options.policyProfileId,
     runtimeLineage: options.runtimeLineage,
+    dataRun: options.dataRun,
     entriesPaused: options.entriesPaused,
     config: {},
     data: [],
@@ -543,6 +549,141 @@ describe('strategyRuntime', () => {
       }),
     ).resolves.toBe(baseContext);
     expect(mockLoadHyperliquidWhaleFlowContext).not.toHaveBeenCalled();
+  });
+
+  it('keeps required provider failures out of entries and increases but allows protection', async () => {
+    const input = {
+      dataset: 'demo.flow',
+      mode: 'required' as const,
+      schemaVersion: 1,
+      projectionVersion: 1,
+      params: {},
+    };
+    const catalog = await import('../providers/catalog');
+    const spy = jest.spyOn(catalog, 'loadDataProviders').mockResolvedValue(
+      new Map([
+        [
+          input.dataset,
+          {
+            dataset: {
+              ...input,
+              id: input.dataset,
+              subject: { kind: 'global' },
+              kind: 'features',
+              fields: { usd: {} },
+              parseParams: () => ({}),
+            } as any,
+            packageName: 'plugin-demo',
+          },
+        ],
+      ]),
+    );
+    const candle = { timestamp: 1000 } as any;
+    const onDecision = jest.fn();
+    const options = {
+      dataRun: { inputs: [input], snapshot: null, onDecision },
+    };
+    manifestOverrides.set('TrendLine', {
+      ...realGetStrategyManifest('TrendLine'),
+      name: 'TrendLine',
+      contextRequirements: { dataProviders: [{ ...input, fields: ['usd'] }] },
+    });
+    try {
+      for (const intent of ['open', 'increase']) {
+        const decision = makeDecisionEntry();
+        const { strategy } = await makeRuntime(
+          () => ({
+            ...decision,
+            orderPlan: { ...decision.orderPlan, positionIntent: intent },
+          }),
+          {},
+          options,
+        );
+        const result = await strategy(candle, candle);
+        expect(result).toMatchObject({
+          orderStatus: 'skipped',
+          orderSkipReason: 'DATA_PROVIDER_UNAVAILABLE:demo.flow',
+          additionalIndicators: {
+            baseContext: {
+              providers: {
+                'demo.flow': { asOf: 901000, status: 'unavailable' },
+              },
+            },
+          },
+        });
+      }
+      expect(mockExecuteEntryOrder).not.toHaveBeenCalled();
+      const protection = await makeRuntime(
+        () => makeDecisionProtect(),
+        {},
+        options,
+      );
+      expect(await protection.strategy(candle, candle)).toBe('PROTECT');
+      expect(mockUpdatePositionProtection).toHaveBeenCalled();
+      const observe = await makeRuntime(
+        () => makeDecisionEntry(),
+        {},
+        {
+          dataRun: {
+            ...options.dataRun,
+            inputs: [{ ...input, mode: 'observe' }],
+          },
+        },
+      );
+      const result = await observe.strategy(candle, candle);
+      expect(result).not.toHaveProperty('dataDecision');
+      expect(result).not.toHaveProperty(
+        'additionalIndicators.baseContext.providers',
+      );
+      expect(mockExecuteEntryOrder).toHaveBeenCalledTimes(1);
+      expect(onDecision).toHaveBeenCalledTimes(4);
+      const closing = await makeRuntime(
+        () => ({
+          kind: 'exit',
+          code: 'CLOSE_BY_SIGNAL',
+          closePlan: { price: 100, timestamp: 1000, direction: 'LONG' },
+        }),
+        {},
+        options,
+      );
+      await closing.strategy(candle, candle);
+      expect(closing.connector.closePosition).toHaveBeenCalledTimes(1);
+      const beforeEntryGate = jest.fn();
+      const current = manifestOverrides.get('TrendLine')!;
+      manifestOverrides.set('TrendLine', {
+        ...current,
+        hooks: { beforeEntryGate },
+      });
+      const optional = await makeRuntime(
+        () => makeDecisionEntry(),
+        {},
+        {
+          dataRun: {
+            ...options.dataRun,
+            inputs: [{ ...input, mode: 'optional' }],
+          },
+        },
+      );
+      const optionalResult = await optional.strategy(candle, candle);
+      const providers = beforeEntryGate.mock.calls[0][0].providers;
+      expect(providers[input.dataset].status).toBe('unavailable');
+      expect(optionalResult).toMatchObject({
+        additionalIndicators: { baseContext: { providers } },
+      });
+      expect(mockExecuteEntryOrder).toHaveBeenCalledTimes(2);
+      const original = onDecision.mock.calls[0][0];
+      for (const env of ['CRON', 'BACKTEST', 'PARITY']) {
+        const replay = await makeRuntime(
+          () => ({ kind: 'skip', code: 'NOOP' }),
+          { ENV: env, MAKE_ORDERS: false },
+          { ...options, testConnector: true },
+        );
+        await replay.strategy(candle, candle);
+        expect(onDecision.mock.calls.at(-1)?.[0]).toEqual(original);
+      }
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('makes opt-in news available at the closed candle boundary', async () => {

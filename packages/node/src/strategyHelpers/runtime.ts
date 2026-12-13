@@ -676,6 +676,7 @@ const executeEntryOrderInternal = async ({
       runtimeConfigId: signal.runtimeConfigId,
       strategyRevision: signal.strategyRevision,
       runtimeLineage: signal.runtimeLineage,
+      ...(signal.dataDecision ? { dataDecision: signal.dataDecision } : {}),
       ...(signal.aiAnalysis ? { aiAnalysis: signal.aiAnalysis } : {}),
       ...(signal.assessment ? { assessment: signal.assessment } : {}),
     });

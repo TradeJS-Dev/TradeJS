@@ -4,6 +4,7 @@ import { getKlineCandlesRange } from '@tradejs/infra/timescale/candles';
 import type {
   BaseStrategyContextSnapshot,
   NewsContext,
+  NewsArchive,
   Signal,
 } from '@tradejs/types';
 import {
@@ -40,22 +41,23 @@ function cached<K, V>(
   return value;
 }
 
-function marketSnapshot(asOf: number) {
-  return cached(cache, asOf, 512, async () => {
-    try {
-      const archive = await readNewsArchive(
-        asOf,
-        asOf - NEWS_PUBLICATION_LOOKBACK,
-        asOf + NEWS_LOOKAHEAD,
-      );
-      return buildNewsSnapshot(archive, asOf);
-    } catch {
-      return buildNewsSnapshot(
-        { schemaVersion: 1, events: [], coverage: [] },
-        asOf,
-      );
-    }
-  });
+function marketSnapshot(asOf: number, extra: readonly NewsArchive[]) {
+  const load = async () => {
+    const archive = await readNewsArchive(
+      asOf,
+      asOf - NEWS_PUBLICATION_LOOKBACK,
+      asOf + NEWS_LOOKAHEAD,
+    ).catch(() => ({ schemaVersion: 1 as const, events: [], coverage: [] }));
+    return buildNewsSnapshot(
+      {
+        ...archive,
+        events: [...archive.events, ...extra.flatMap((n) => n.events)],
+        coverage: [...archive.coverage, ...extra.flatMap((n) => n.coverage)],
+      },
+      asOf,
+    );
+  };
+  return extra.length ? load() : cached(cache, asOf, 512, load);
 }
 
 async function reaction(symbol: string, before: number, after: number) {
@@ -76,8 +78,9 @@ async function reaction(symbol: string, before: number, after: number) {
 export async function loadNewsContext(
   asOf: number,
   symbol: string,
+  extra: readonly NewsArchive[] = [],
 ): Promise<NewsContext> {
-  const snapshot = await marketSnapshot(asOf);
+  const snapshot = await marketSnapshot(asOf, extra);
   const window = newsReactionWindow(snapshot);
   if (!window) return snapshot;
   const symbols = [...new Set([...basket, symbol])];
