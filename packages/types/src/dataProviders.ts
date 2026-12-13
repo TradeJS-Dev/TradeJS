@@ -35,6 +35,10 @@ export type DataRecord = DataTime & {
   subject: string;
   key: string;
   value: DataParams;
+  /** Nested source details share the revision and checksum of their parent. */
+  children?: readonly DataParams[];
+  /** Identifies the access and filters that produced this event revision. */
+  scheduleScope?: string;
   publishedAt: number | null;
   /** Optional monotone version at source. Explicit conflicting versions fail the batch. */
   sourceRevision?: number;
@@ -52,6 +56,12 @@ export type DataObservation = DataRecord & {
 export type DataRange = { from: number; to: number };
 export type DataCoverageInterval = DataRange & {
   subject: string;
+  /** Collector supplies the entitlement identity. The host seals the event list. */
+  schedule?: {
+    access: string;
+    paramsHash?: string;
+    events?: readonly { key: string; scheduledAt: number }[];
+  };
   provenance: DataOrigin;
   availableAt?: number;
   proof?: string;
@@ -101,7 +111,7 @@ export type DataReader = Readonly<{
 export type DataFeature = Pick<
   AiFeatureDefinition,
   'unit' | 'scope' | 'description'
-> & { ai?: boolean };
+> & { ai?: boolean; nullable?: boolean };
 export type DataProjection = {
   values: DataParams;
   missing?: Readonly<Record<string, string>>;
@@ -123,6 +133,8 @@ interface DataSource {
   /** Global projection reading the global subject of a mapped dataset in this plugin. */
   globalViewOf?: string;
   observeOnly?: boolean;
+  /** Complete snapshots of scheduled events in (asOf, asOf + lookaheadMs]. */
+  schedule?: true;
   /** A committed cursor is reusable only for the next contiguous sync window. */
   cursorPolicy?: 'resume' | 'restart';
   resources: Readonly<Record<string, DataResource>>;

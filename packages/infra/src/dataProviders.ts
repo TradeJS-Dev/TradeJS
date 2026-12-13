@@ -34,6 +34,7 @@ export interface DataPartitionKey {
 export type ProviderArchive = {
   rows: DataObservation[];
   coverage: (DataCoverageInterval & {
+    sequence?: number;
     availableAt: number;
     observedAt: number;
   })[];
@@ -379,11 +380,12 @@ export async function readProviderArchive(
   );
   const cov = await getPool().query<{
     record: DataCoverageInterval;
+    seq: string;
     sealed_at: string;
     valid: boolean;
   }>(
     `
- SELECT record,sealed_at,(manifest->'covered') @> jsonb_build_array(record) AS valid FROM provider_coverage o JOIN provider_batches b USING(scope,seq)
+ SELECT record,o.seq,sealed_at,(manifest->'covered') @> jsonb_build_array(record) AS valid FROM provider_coverage o JOIN provider_batches b USING(scope,seq)
  WHERE ${filter} AND range_end>$6 AND range_start<$7 ORDER BY range_start,range_end,o.seq`,
     args,
   );
@@ -410,8 +412,9 @@ export async function readProviderArchive(
         };
       },
     ),
-    coverage: cov.rows.map(({ record: r, sealed_at }) => ({
+    coverage: cov.rows.map(({ record: r, sealed_at, seq }) => ({
       ...r,
+      ...(r.schedule ? { sequence: Number(seq) } : {}),
       observedAt: Number(sealed_at),
       availableAt:
         r.provenance === 'observed'

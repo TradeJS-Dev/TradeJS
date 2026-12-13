@@ -199,7 +199,14 @@ export function validateDataProviderPlugin(
       !record(ds.subject) ||
       !['symbol', 'global', 'mapped'].includes(String(ds.subject.kind)) ||
       !version(ds.maxAgeMs) ||
-      !version(ds.lookbackMs) ||
+      (ds.schedule !== undefined
+        ? ds.schedule !== true ||
+          ds.kind !== 'features' ||
+          ds.lookbackMs !== 0 ||
+          !version(ds.lookaheadMs) ||
+          ds.cursorPolicy === 'resume' ||
+          ds.globalViewOf !== undefined
+        : !version(ds.lookbackMs)) ||
       (ds.observeOnly !== undefined && typeof ds.observeOnly !== 'boolean') ||
       (ds.dailyGroup !== undefined &&
         (ds.kind !== 'features' ||
@@ -267,6 +274,7 @@ export function validateDataProviderPlugin(
             typeof f.description !== 'string' ||
             !f.description.trim() ||
             !['target', 'benchmark', 'global'].includes(String(f.scope)) ||
+            (f.nullable !== undefined && typeof f.nullable !== 'boolean') ||
             (f.ai !== undefined && typeof f.ai !== 'boolean'),
         ))
     )
