@@ -31,6 +31,11 @@
     "dist"
   ],
   "exports": {
+    "./dataProviders": {
+      "types": "./dist/dataProviders.d.ts",
+      "import": "./dist/dataProviders.mjs",
+      "require": "./dist/dataProviders.js"
+    },
     "./ai": {
       "types": "./dist/ai.d.ts",
       "import": "./dist/ai.mjs",

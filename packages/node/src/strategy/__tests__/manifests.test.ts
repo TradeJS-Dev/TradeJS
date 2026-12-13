@@ -50,6 +50,14 @@ describe('strategy manifests registry', () => {
     return manifests;
   };
 
+  it('validates provider declarations before loading strategy modules', async () => {
+    loadTradejsConfigMock.mockResolvedValue({ dataProviders: ['../invalid'] });
+    const manifests = await loadModule();
+    await expect(manifests.ensureStrategyPluginsLoaded()).rejects.toThrow(
+      'dataProviders',
+    );
+  });
+
   it('shares registry state across separately evaluated package entrypoints', async () => {
     const firstEntrypoint = await loadModule();
     firstEntrypoint.registerStrategyEntries([

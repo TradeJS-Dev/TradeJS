@@ -4,6 +4,7 @@
     "baseUrl": ".",
     "paths": {
       "@tradejs/core/jev": ["./packages/core/src/jev"],
+      "@tradejs/node/dataProviders": ["./packages/node/src/dataProviders"],
       "@tradejs/node/mcp": ["./packages/node/src/mcp"],
       "@tradejs/node/diagnostics": ["./packages/node/src/diagnostics"],
       "@tradejs/node/jev": ["./packages/node/src/jev"],

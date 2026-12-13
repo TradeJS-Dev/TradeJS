@@ -107,6 +107,8 @@ const getConfiguredPluginModuleNames = async (
   indicatorModules: string[];
 }> => {
   const config = await loadTradejsConfig(cwd);
+  if (config.dataProviders?.length)
+    await (await import('../dataProviders')).loadDataProviders(cwd);
   return {
     strategyModules: toUniqueModules(config.strategies),
     indicatorModules: toUniqueModules(config.indicators),

@@ -154,6 +154,7 @@ const customJestConfig = {
   },
   moduleNameMapper: {
     '^@tradejs/core/portfolio$': '<rootDir>/packages/core/src/portfolio',
+    '^@tradejs/node/dataProviders$': '<rootDir>/packages/node/src/dataProviders',
     '^@tradejs/node/portfolio$': '<rootDir>/packages/node/src/portfolio',
     '^@tradejs/core/aiFeatures$': '<rootDir>/packages/core/src/aiFeatures',
     '^@tradejs/core/tickerProfiles$':

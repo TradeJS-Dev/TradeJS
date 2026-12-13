@@ -13,7 +13,16 @@ const outcome =
   /^(tradeResult|backtestExecution|outcome|label|future|pnl|profit|exitPrice|exitTimestamp|aiApproved|deterministicQuality|approvalAllowedNow)$/i;
 const readPath = (source: unknown, path: string): unknown => {
   let value = source;
-  for (const part of path.split('.')) {
+  const parts = path.split('.');
+  // The provider namespace is keyed by the full qualified dataset id.
+  if (
+    parts[0] === 'additionalIndicators' &&
+    parts[1] === 'baseContext' &&
+    parts[2] === 'providers' &&
+    parts[5] === 'values'
+  )
+    parts.splice(3, 2, parts[3] + '.' + parts[4]);
+  for (const part of parts) {
     if (
       forbidden.has(part) ||
       !value ||

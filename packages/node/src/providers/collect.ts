@@ -1,0 +1,218 @@
+import { isDataParams } from '@tradejs/core/config';
+import {
+  createCollectorTransport,
+  confirmedProviderCursor,
+  providerHash,
+  ensureDataProviderSchema,
+  pinProviderSnapshot,
+  publishProviderPages,
+  readProviderArchive,
+} from '@tradejs/infra/dataProviders';
+import type {
+  DataPage,
+  DataParams,
+  DataRange,
+  DataRecord,
+  DataCoverageInterval,
+} from '@tradejs/types';
+import { loadDataProviders, providerScope } from './catalog';
+import { providerGaps } from './selection';
+
+type Query = DataRange & {
+  projectRoot: string;
+  dataset: string;
+  subjects: readonly string[];
+};
+const time = (x: number) => Number.isSafeInteger(x) && x >= 0;
+const range = (r: DataRange) => time(r.from) && time(r.to) && r.from < r.to;
+async function partition(q: Query) {
+  const ds = (await loadDataProviders(q.projectRoot)).get(q.dataset)?.dataset;
+  if (
+    !ds ||
+    !range(q) ||
+    !q.subjects.length ||
+    new Set(q.subjects).size !== q.subjects.length ||
+    q.subjects.some((s) => !s.trim() || s.length > 200)
+  )
+    throw Error('Invalid provider range, dataset or subjects');
+  if (
+    ds.subject.kind === 'global' &&
+    (q.subjects.length !== 1 || q.subjects[0] !== 'global')
+  )
+    throw Error('Expected global subject');
+  const key = {
+    scope: await providerScope(q.projectRoot),
+    dataset: ds.id,
+    schemaVersion: ds.schemaVersion,
+  };
+  return { ds, key };
+}
+function validOrigin(row: DataRecord | DataCoverageInterval) {
+  return (
+    (row.availableAt === undefined || time(row.availableAt)) &&
+    (row.provenance === 'observed' ||
+      (row.availableAt !== undefined &&
+        (row.provenance === 'reconstructed' ||
+          (row.provenance === 'verified' &&
+            typeof row.proof === 'string' &&
+            !!row.proof.trim()))))
+  );
+}
+function validRow(r: DataRecord) {
+  if (
+    !r ||
+    !validOrigin(r) ||
+    !isDataParams(r.value) ||
+    typeof r.key !== 'string' ||
+    !r.key.trim() ||
+    r.key.length > 500 ||
+    (r.sourceRevision !== undefined && !time(r.sourceRevision)) ||
+    (r.publishedAt !== null && !time(r.publishedAt))
+  )
+    return false;
+  switch (r.kind) {
+    case 'event':
+      return (
+        (r.scheduledAt === null || time(r.scheduledAt)) &&
+        ['published', 'scheduled', 'cancelled'].includes(r.state) &&
+        (r.state !== 'published' || r.publishedAt !== null)
+      );
+    case 'period':
+      return time(r.start) && time(r.end) && r.end > r.start;
+    case 'tick':
+      return (
+        time(r.eventAt) &&
+        typeof r.sequence === 'string' &&
+        r.sequence.length > 0
+      );
+    default:
+      return false;
+  }
+}
+export async function collectProvider(
+  q: Query & {
+    maxRequests: number;
+    params?: DataParams;
+    signal?: AbortSignal;
+    operation: 'sync' | 'backfill';
+  },
+) {
+  if (!Number.isSafeInteger(q.maxRequests) || q.maxRequests < 1)
+    throw Error('Explicit request budget required');
+  const { ds, key } = await partition(q);
+  const params = ds.parseParams(q.params ?? {});
+  if (Object.keys(q.params ?? {}).some((k) => !Object.hasOwn(params, k)))
+    throw Error('Unknown provider parameters');
+  if (!isDataParams(params)) throw Error('Invalid provider parameters');
+  const signal = q.signal ?? new AbortController().signal;
+  signal.throwIfAborted();
+  await ensureDataProviderSchema();
+  const base = await pinProviderSnapshot(key.scope);
+  const transport = createCollectorTransport(
+    ds.resources,
+    q.maxRequests,
+    signal,
+  );
+  const checkpoint =
+    q.operation === 'sync' && ds.cursorPolicy === 'resume'
+      ? {
+          stream: providerHash({
+            key,
+            params,
+            subjects: [...q.subjects].sort(),
+          }),
+          to: q.to,
+        }
+      : undefined;
+  const request = {
+    params,
+    subjects: q.subjects,
+    from: q.from,
+    to: q.to,
+    cursor: checkpoint
+      ? await confirmedProviderCursor(base, checkpoint.stream, q.from)
+      : null,
+    maxRequests: q.maxRequests,
+    signal,
+    operation: q.operation,
+  };
+  const pages: DataPage[] = [];
+  const cursors = new Set<string>();
+  let size = 0;
+  for await (const p of ds.collect(request, transport.io)) {
+    signal.throwIfAborted();
+    if (
+      !p ||
+      pages.at(-1)?.complete ||
+      typeof p.complete !== 'boolean' ||
+      (!p.complete && !p.cursor) ||
+      (p.cursor !== null &&
+        (typeof p.cursor !== 'string' || cursors.has(p.cursor))) ||
+      !Array.isArray(p.rows) ||
+      !Array.isArray(p.coverage) ||
+      p.rows.some((r) => !validRow(r) || !q.subjects.includes(r.subject)) ||
+      p.coverage.some(
+        (c) =>
+          !range(c) ||
+          c.from < q.from ||
+          c.to > q.to ||
+          !validOrigin(c) ||
+          !q.subjects.includes(c.subject),
+      )
+    )
+      throw Error('Invalid or repeated data provider page');
+    size += Buffer.byteLength(JSON.stringify(p));
+    if (size > 64 * 1024 * 1024 || pages.length >= 10000)
+      throw Error('Provider window too large; split the range');
+    if (p.cursor !== null) cursors.add(p.cursor);
+    pages.push(structuredClone(p));
+  }
+  if (!pages.at(-1)?.complete || !pages.some((p) => p.coverage.length))
+    throw Error('Incomplete provider coverage');
+  const result = await publishProviderPages(
+    key,
+    pages,
+    ds.subject,
+    base,
+    signal,
+    checkpoint,
+  );
+  return {
+    ...result,
+    ...transport.usage(),
+    sizeBytes: size,
+    subjects: q.subjects.length,
+    from: q.from,
+    to: q.to,
+  };
+}
+export async function providerCoverage(
+  q: Query & { snapshot?: import('@tradejs/types').DataSnapshot },
+) {
+  const { key } = await partition(q);
+  const snapshot = await pinProviderSnapshot(key.scope, q.snapshot);
+  const asOf = Date.now();
+  const subjects = [];
+  for (const subject of q.subjects) {
+    const archive = await readProviderArchive({
+      ...key,
+      snapshot,
+      subject,
+      from: q.from,
+      to: q.to,
+    });
+    const live = archive.coverage.filter(
+      (c) => c.availableAt <= asOf && c.provenance !== 'reconstructed',
+    );
+    const latest = live.reduce((t, c) => Math.max(c.to, t), 0);
+    subjects.push({
+      subject,
+      versions: archive.rows.length,
+      archiveBytes: Buffer.byteLength(JSON.stringify(archive)),
+      excluded: archive.coverage.length - live.length,
+      gaps: providerGaps(live, q.from, q.to),
+      lagMs: latest ? Math.max(0, asOf - latest) : null,
+    });
+  }
+  return { snapshot, from: q.from, to: q.to, dataset: q.dataset, subjects };
+}
