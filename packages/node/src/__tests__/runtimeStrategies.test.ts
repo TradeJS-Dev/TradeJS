@@ -88,6 +88,160 @@ describe('Git-owned runtime strategy resolver', () => {
     }));
   });
 
+  it('binds a real catalog declaration to the installed package and exact host peer', async () => {
+    const runtime = structuredClone(runtimeConfig);
+    const dataset = 'demo.flow';
+    Object.assign(runtime.deployments.production.strategies.DoubleTap, {
+      dataInputs: [
+        {
+          dataset,
+          schemaVersion: 1,
+          projectionVersion: 1,
+          mode: 'observe',
+          params: {},
+        },
+      ],
+    });
+    const packageName = '@tradejs/plugin-demo';
+    const host = '@tradejs/node';
+    const loadTradejsConfig = async () => ({
+      runtime,
+      dataProviders: [packageName],
+    });
+    const collect = jest.fn();
+    jest.doMock('../tradejsConfig', () => ({
+      loadTradejsConfig,
+      getTradejsProjectCwd: (root: string) => root,
+      importTradejsModule: async () => ({
+        dataProviderEntries: [
+          {
+            id: 'demo',
+            apiVersion: 1,
+            datasets: [
+              {
+                id: dataset,
+                kind: 'features',
+                schemaVersion: 1,
+                projectionVersion: 1,
+                subject: { kind: 'global' },
+                maxAgeMs: 1,
+                lookbackMs: 1,
+                fields: {
+                  usd: { unit: 'USD', scope: 'global', description: 'Balance' },
+                },
+                resources: {},
+                parseParams: () => ({ days: 28 }),
+                collect,
+                project: jest.fn(),
+              },
+            ],
+          },
+        ],
+      }),
+    }));
+    const versions: Record<string, string> = {
+      [packageName]: '1.0.0',
+      '@tradejs/strategy-double-tap': '3.2.0',
+      [host]: '3.2.0',
+    };
+    let installed = '1.0.0';
+    jest.doMock('node:fs/promises', () => ({
+      readFile: async (file: string) => {
+        if (file.endsWith('runtime-package-manifest.json'))
+          return JSON.stringify({
+            schema: 'tradejs-runtime-package-manifest/v1',
+            projectSha: 'a'.repeat(40),
+            packages: versions,
+          });
+        const name = file
+          .split('node_modules/')[1]
+          .replace('/package.json', '');
+        return JSON.stringify(
+          name === packageName
+            ? { name, version: installed, peerDependencies: { [host]: '^3' } }
+            : { name, version: versions[name] },
+        );
+      },
+    }));
+    const { resolveRuntimeComposition } = await import('../runtimeStrategies');
+    const resolve = () =>
+      resolveRuntimeComposition({ projectRoot: '/tmp/test-project' });
+    const deployment = (await resolve()).deployments[0];
+    expect(deployment.deploymentCompositionId).toMatch(/^dc2:/);
+    expect(deployment.strategies[0].dataInputs).toEqual([
+      expect.objectContaining({
+        dataset,
+        params: { days: 28 },
+        fields: ['usd'],
+        packageVersion: installed,
+        dependencies: { [host]: '3.2.0' },
+      }),
+    ]);
+    expect(collect).not.toHaveBeenCalled();
+    installed = '1.0.1';
+    await expect(resolve()).rejects.toThrow('manifest mismatch');
+  });
+  it('versions only provider consumers and mixed compositions', async () => {
+    const {
+      computeStrategyRevision,
+      computeDeploymentCompositionId,
+      verifyRuntimeDeclaration,
+    } = await import('../runtimeStrategies');
+    const base = {
+      strategyName: 'Demo',
+      strategyPackage: '@tradejs/strategy-demo',
+      strategyPackageVersion: '1.0.0',
+      strategyDependencyVersions: {},
+      runtimePackageVersion: '3.2.0',
+      strategyConfig: {},
+    };
+    const input = {
+      dataset: 'demo.flow',
+      mode: 'required' as const,
+      schemaVersion: 1,
+      projectionVersion: 1,
+      fields: ['usd'],
+      mappingHash: 'a'.repeat(64),
+      dependencies: {},
+      packageName: 'plugin-demo',
+      packageVersion: '1.0.0',
+      params: { days: 30 },
+    };
+    const revision = computeStrategyRevision({ ...base, dataInputs: [input] });
+    const old = computeStrategyRevision(base);
+    expect(old).toBe(computeStrategyRevision({ ...base, dataInputs: [] }));
+    expect(revision).toMatch(/^sr2:/);
+    for (const changes of [
+      { mode: 'observe' as const },
+      { packageVersion: '1.0.1' },
+      { params: { days: 3 } },
+      { mappingHash: 'b'.repeat(64) },
+    ])
+      expect(
+        computeStrategyRevision({
+          ...base,
+          dataInputs: [{ ...input, ...changes }],
+        }),
+      ).not.toBe(revision);
+    expect(
+      computeDeploymentCompositionId({
+        deploymentId: 'test',
+        accountId: 'test',
+        provider: 'bybit',
+        connectorName: 'bybit',
+        enabled: true,
+        strategies: [
+          { strategyName: 'A', strategyRevision: old, enabled: true },
+          { strategyName: 'B', strategyRevision: revision, enabled: true },
+        ],
+      }),
+    ).toMatch(/^dc2:/);
+    const config = structuredClone(runtimeConfig);
+    Object.assign(config.deployments.production.strategies.DoubleTap, {
+      dataInputs: [input],
+    });
+    expect(() => verifyRuntimeDeclaration(config)).toThrow('dataInputs');
+  });
   it('loads deployments from tradejs.config and applies an optional pause override', async () => {
     mockGetRuntimeControls.mockResolvedValueOnce({
       schema: 'tradejs-runtime-controls/v1',

@@ -176,7 +176,10 @@ export const flushRuntimeSignalEvaluations = async (
     >();
     const statsIncrements = new Map<string, Record<string, number>>();
     for (const evaluation of dayEvaluations) {
-      if (shouldStoreDetailedRuntimeSignalEvaluation(evaluation)) {
+      if (
+        evaluation.dataDecision ||
+        shouldStoreDetailedRuntimeSignalEvaluation(evaluation)
+      ) {
         const bucket = redisKeys.runtimeSignalEvaluationBucket(
           evaluation.userName,
           dayKey,

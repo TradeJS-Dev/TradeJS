@@ -1,3 +1,4 @@
+import { validDataIdentity } from '@tradejs/core/config';
 import { createHash } from 'node:crypto';
 import type { RuntimeLineage } from '@tradejs/types';
 
@@ -40,6 +41,7 @@ export const fingerprintRuntimeValue = (value: unknown) =>
     .slice(0, 16);
 
 type BuildRuntimeLineageParams = {
+  dataInputs?: RuntimeLineage['dataInputs'];
   strategyRevision: string;
   deploymentCompositionId: string;
   strategyPackageVersion: string;
@@ -55,15 +57,18 @@ export const buildRuntimeLineage = async ({
   strategyDependencyVersions,
   runtimePackageVersion,
   config,
+  dataInputs,
 }: BuildRuntimeLineageParams): Promise<RuntimeLineage> => {
-  if (!/^sr1:[a-f0-9]{16}$/.test(strategyRevision)) {
+  if (!/^sr[12]:[a-f0-9]{16}$/.test(strategyRevision)) {
     throw new Error(`Invalid strategy revision: ${strategyRevision}`);
   }
-  if (!/^dc1:[a-f0-9]{16}$/.test(deploymentCompositionId)) {
+  if (!/^dc[12]:[a-f0-9]{16}$/.test(deploymentCompositionId)) {
     throw new Error(
       `Invalid deployment composition id: ${deploymentCompositionId}`,
     );
   }
+  if (!validDataIdentity(strategyRevision, deploymentCompositionId, dataInputs))
+    throw Error('Invalid runtime data bindings');
   if (!strategyPackageVersion.trim() || !runtimePackageVersion.trim()) {
     throw new Error('Invalid revision package versions');
   }
@@ -79,7 +84,8 @@ export const buildRuntimeLineage = async ({
     throw new Error('Invalid strategy dependency versions');
   }
   return {
-    schemaVersion: 3,
+    schemaVersion: deploymentCompositionId.startsWith('dc2:') ? 4 : 3,
+    ...(dataInputs ? { dataInputs } : {}),
     strategyRevision,
     deploymentCompositionId,
     strategyPackageVersion,
@@ -91,7 +97,10 @@ export const buildRuntimeLineage = async ({
 
 export const runtimeLineageKey = (lineage: RuntimeLineage) =>
   [
-    'v3',
+    'v' + lineage.schemaVersion,
+    ...(lineage.dataInputs
+      ? ['data:' + fingerprintRuntimeValue(lineage.dataInputs)]
+      : []),
     lineage.deploymentCompositionId,
     lineage.strategyRevision,
     lineage.strategyPackageVersion,

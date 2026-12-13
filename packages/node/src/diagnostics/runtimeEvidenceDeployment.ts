@@ -1,3 +1,5 @@
+import { validDataIdentity } from '@tradejs/core/config';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   AssetClass,
   Interval,
@@ -14,6 +16,7 @@ import {
 } from '../runtimeStrategies';
 
 export type RuntimeEvidenceStrategySnapshot = {
+  dataInputs?: RuntimeLineage['dataInputs'];
   strategyName: string;
   strategyRevision: string;
   enabled: boolean;
@@ -30,7 +33,7 @@ export type RuntimeEvidenceStrategySnapshot = {
 };
 
 export type RuntimeEvidenceDeploymentSnapshot = {
-  schemaVersion: 2;
+  schemaVersion: 2 | 3;
   id: string;
   deploymentCompositionId: string;
   label: string;
@@ -117,7 +120,13 @@ export const runtimeLineageMatchesStrategySnapshot = ({
   deployment: RuntimeEvidenceDeploymentSnapshot;
   strategy: RuntimeEvidenceStrategySnapshot;
 }) =>
-  lineage?.schemaVersion === 3 &&
+  lineage?.schemaVersion === (deployment.schemaVersion === 3 ? 4 : 3) &&
+  validDataIdentity(
+    lineage.strategyRevision,
+    lineage.deploymentCompositionId,
+    lineage.dataInputs,
+  ) &&
+  isDeepStrictEqual(lineage.dataInputs, strategy.dataInputs) &&
   lineage.strategyRevision === strategy.strategyRevision &&
   lineage.deploymentCompositionId === deployment.deploymentCompositionId &&
   lineage.strategyPackageVersion === strategy.strategyPackageVersion &&
@@ -132,10 +141,11 @@ export const parseRuntimeEvidenceDeploymentSnapshot = (
 ): RuntimeEvidenceDeploymentSnapshot => {
   if (
     !isRecord(value) ||
-    value.schemaVersion !== 2 ||
+    value.schemaVersion !==
+      (String(value.deploymentCompositionId).startsWith('dc2:') ? 3 : 2) ||
     !isNonEmptyString(value.id) ||
     !isNonEmptyString(value.deploymentCompositionId) ||
-    !/^dc1:[a-f0-9]{16}$/.test(value.deploymentCompositionId) ||
+    !/^dc[12]:[a-f0-9]{16}$/.test(value.deploymentCompositionId) ||
     !isNonEmptyString(value.label) ||
     !isNonEmptyString(value.connectorName) ||
     !isNonEmptyString(value.provider) ||
@@ -153,7 +163,11 @@ export const parseRuntimeEvidenceDeploymentSnapshot = (
       !isRecord(candidate) ||
       !isNonEmptyString(candidate.strategyName) ||
       !isNonEmptyString(candidate.strategyRevision) ||
-      !/^sr1:[a-f0-9]{16}$/.test(candidate.strategyRevision) ||
+      !validDataIdentity(
+        candidate.strategyRevision,
+        value.deploymentCompositionId,
+        candidate.dataInputs,
+      ) ||
       typeof candidate.enabled !== 'boolean' ||
       !['active', 'entries_paused'].includes(String(candidate.controlState)) ||
       !INTERVALS.has(String(candidate.interval)) ||
@@ -190,6 +204,11 @@ export const parseRuntimeEvidenceDeploymentSnapshot = (
     return candidate as unknown as RuntimeEvidenceStrategySnapshot;
   });
 
+  if (
+    value.schemaVersion === 3 &&
+    !strategies.some((s) => s.dataInputs?.length)
+  )
+    throw Error('Missing provider bindings in deployment');
   const identities = new Set<string>();
   for (const strategy of strategies) {
     if (identities.has(strategy.strategyName)) {
@@ -434,7 +453,9 @@ export const resolveRuntimeEvidenceDeploymentSnapshot = async ({
   }
 
   return {
-    schemaVersion: 2,
+    schemaVersion: deployment.deploymentCompositionId.startsWith('dc2:')
+      ? 3
+      : 2,
     id: deployment.id,
     deploymentCompositionId: deployment.deploymentCompositionId,
     label: deployment.label,
@@ -456,6 +477,7 @@ export const resolveRuntimeEvidenceDeploymentSnapshot = async ({
         strategyDependencyVersions,
         runtimePackageVersion,
         strategyConfig,
+        dataInputs,
         selection,
       }) => ({
         strategyName,
@@ -470,6 +492,7 @@ export const resolveRuntimeEvidenceDeploymentSnapshot = async ({
         strategyDependencyVersions,
         runtimePackageVersion,
         strategyConfig,
+        ...(dataInputs ? { dataInputs } : {}),
         ...(selection ? { selection } : {}),
       }),
     ),

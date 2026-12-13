@@ -142,6 +142,8 @@ export const buildRuntimeStrategyMaxLossValueTimeline = ({
   return { observedFrom, initialValue, changes };
 };
 
+import { validDataIdentity } from '../providerConfig';
+
 export const isRuntimeStrategyLineageScope = (
   value: unknown,
 ): value is RuntimeStrategyLineageScope => {
@@ -156,11 +158,13 @@ export const isRuntimeStrategyLineageScope = (
     typeof record.lastTimestamp === 'number' &&
     Number.isFinite(record.lastTimestamp) &&
     lineage != null &&
-    lineage.schemaVersion === 3 &&
-    typeof lineage.strategyRevision === 'string' &&
-    /^sr1:[a-f0-9]{16}$/.test(lineage.strategyRevision) &&
-    typeof lineage.deploymentCompositionId === 'string' &&
-    /^dc1:[a-f0-9]{16}$/.test(lineage.deploymentCompositionId) &&
+    validDataIdentity(
+      lineage.strategyRevision,
+      lineage.deploymentCompositionId,
+      lineage.dataInputs,
+    ) &&
+    lineage.schemaVersion ===
+      (String(lineage.deploymentCompositionId).startsWith('dc2:') ? 4 : 3) &&
     typeof lineage.strategyPackageVersion === 'string' &&
     lineage.strategyPackageVersion.trim().length > 0 &&
     typeof lineage.runtimePackageVersion === 'string' &&

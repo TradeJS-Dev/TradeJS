@@ -14,7 +14,11 @@ const readJson = async (filePath: string): Promise<PackageManifest> =>
 const runtimeDependencyNames = (value: unknown) =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? Object.keys(value)
-        .filter((name) => name.startsWith('@tradejs/'))
+        .filter(
+          (name) =>
+            name.startsWith('@tradejs/') ||
+            /^(?:@[\w.-]+\/)?plugin-[a-z][a-z0-9-]*$/.test(name),
+        )
         .sort((left, right) => left.localeCompare(right))
     : [];
 

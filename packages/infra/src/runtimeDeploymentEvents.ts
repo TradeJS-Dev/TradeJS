@@ -41,7 +41,7 @@ export const isRuntimeDeploymentCompositionEvent = (
     typeof value.deploymentId !== 'string' ||
     !value.deploymentId.trim() ||
     typeof value.deploymentCompositionId !== 'string' ||
-    !/^dc1:[a-f0-9]{16}$/.test(value.deploymentCompositionId) ||
+    !/^dc[12]:[a-f0-9]{16}$/.test(value.deploymentCompositionId) ||
     typeof value.observedAt !== 'number' ||
     !Number.isFinite(value.observedAt) ||
     value.observedAt < 0 ||
@@ -67,7 +67,7 @@ export const isRuntimeDeploymentCompositionEvent = (
       !strategy.strategyName.trim() ||
       strategyNames.has(strategy.strategyName) ||
       typeof strategy.strategyRevision !== 'string' ||
-      !/^sr1:[a-f0-9]{16}$/.test(strategy.strategyRevision) ||
+      !/^sr[12]:[a-f0-9]{16}$/.test(strategy.strategyRevision) ||
       (strategy.strategyPackage !== undefined &&
         (typeof strategy.strategyPackage !== 'string' ||
           !strategy.strategyPackage.trim())) ||
@@ -82,7 +82,10 @@ export const isRuntimeDeploymentCompositionEvent = (
     strategyNames.add(strategy.strategyName);
   }
 
-  return true;
+  return (
+    value.deploymentCompositionId.startsWith('dc2:') ===
+    value.strategies.some((s) => s.strategyRevision.startsWith('sr2:'))
+  );
 };
 
 export const observeRuntimeDeploymentComposition = async ({

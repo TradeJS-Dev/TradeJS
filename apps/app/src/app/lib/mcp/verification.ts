@@ -41,7 +41,7 @@ export const parseDeploymentVerification = (
         controlState?: string;
       }) =>
         !strategy.strategyName ||
-        !/^sr1:[a-f0-9]+$/.test(strategy.strategyRevision ?? '') ||
+        !/^sr[12]:[a-f0-9]+$/.test(strategy.strategyRevision ?? '') ||
         !['active', 'entries_paused'].includes(strategy.controlState ?? ''),
     ) ||
     report.ok !== (report.verification.ok && report.health.status === 'healthy')
@@ -86,7 +86,7 @@ const readVerification = async (projectRoot: string, binding: Binding) => {
     !/^[a-f0-9]{40}$/.test(manifest.projectSha) ||
     !/^[\w-]+$/.test(binding.userName) ||
     !/^[\w-]+$/.test(binding.deploymentId) ||
-    !/^dc1:[a-f0-9]+$/.test(binding.deploymentCompositionId)
+    !/^dc[12]:[a-f0-9]+$/.test(binding.deploymentCompositionId)
   )
     throw Error('MCP verification identity invalid');
   const root = await realpath(

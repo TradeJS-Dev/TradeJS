@@ -201,7 +201,8 @@ export const buildStrategyLiveDiagnosisFromScorecard = ({
     scorecard.parity.lineageReason == null &&
     lineage?.complete === true &&
     lineage.conflicts === false &&
-    lineage.schemaVersion === 3 &&
+    lineage.schemaVersion ===
+      (lineage.deploymentCompositionId?.startsWith('dc2:') ? 4 : 3) &&
     lineage.strategyRevision != null &&
     lineage.deploymentCompositionId != null &&
     lineage.strategyPackageVersion != null &&

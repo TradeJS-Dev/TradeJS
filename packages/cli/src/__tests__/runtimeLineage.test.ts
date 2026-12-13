@@ -19,6 +19,33 @@ const buildLineage = (maxLossValue: number | null = 1) =>
   });
 
 describe('runtime lineage', () => {
+  it('requires matching provider metadata for v4 and preserves v3', async () => {
+    const base = { ...(await buildLineage()), config: {} };
+    const mixed = { ...base, deploymentCompositionId: 'dc2:aaaaaaaaaaaaaaaa' };
+    expect((await buildRuntimeLineage(mixed)).schemaVersion).toBe(4);
+    const extended = { ...mixed, strategyRevision: 'sr2:5555555555555555' };
+    await expect(buildRuntimeLineage(extended)).rejects.toThrow('bindings');
+    const dataInputs = [
+      {
+        dataset: 'demo.flow',
+        mode: 'observe' as const,
+        schemaVersion: 1,
+        projectionVersion: 1,
+        fields: ['usd'],
+        mappingHash: 'a'.repeat(64),
+        dependencies: {},
+        packageName: 'plugin-demo',
+        packageVersion: '1.0.0',
+        params: {},
+      },
+    ];
+    const lineage = await buildRuntimeLineage({ ...extended, dataInputs });
+    expect(runtimeLineageKey(lineage)).toMatch(/^v4:data:/);
+    await expect(buildRuntimeLineage({ ...base, dataInputs })).rejects.toThrow(
+      'bindings',
+    );
+  });
+
   it('binds lineage to the exact deployment revision and packages', async () => {
     const lineage = await buildLineage();
 

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { RuntimeLineage } from '@tradejs/types';
 import { runtimeLineageKey } from './runtimeLineage';
 import { assertCurrentRuntimeEvidenceArtifact } from './runtimeEvidenceDeployment';
@@ -77,6 +78,7 @@ const extractRuntimeRows = (artifact: unknown) => {
 };
 
 type EmbeddedLineageTarget = {
+  dataInputs?: unknown;
   strategyName: string;
   strategyRevision: string;
   deploymentCompositionId: string;
@@ -98,7 +100,13 @@ const buildEmbeddedLineageScope = ({
   strategy: string | null;
 }) => {
   const deployment = asRecord(asRecord(artifact)?.deployment);
-  if (finiteNumber(deployment?.schemaVersion) !== 2) return null;
+  const lineageVersion = String(deployment?.deploymentCompositionId).startsWith(
+    'dc2:',
+  )
+    ? 4
+    : 3;
+  if (finiteNumber(deployment?.schemaVersion) !== lineageVersion - 1)
+    return null;
   const deploymentId = finiteString(deployment?.id);
   const accountId = finiteString(deployment?.accountId);
   const deploymentCompositionId = finiteString(
@@ -133,6 +141,7 @@ const buildEmbeddedLineageScope = ({
         runtimePackageVersion
         ? {
             strategyName,
+            dataInputs: snapshot.dataInputs,
             strategyRevision,
             deploymentCompositionId,
             strategyPackageVersion,
@@ -164,7 +173,8 @@ const buildEmbeddedLineageScope = ({
       'maxLossValue' | 'rowsWithLineage' | 'riskConflict'
     >,
   ) =>
-    finiteNumber(lineage?.schemaVersion) === 3 &&
+    finiteNumber(lineage?.schemaVersion) === lineageVersion &&
+    isDeepStrictEqual(lineage?.dataInputs, target.dataInputs) &&
     finiteString(lineage?.strategyRevision) === target.strategyRevision &&
     finiteString(lineage?.deploymentCompositionId) ===
       target.deploymentCompositionId &&
@@ -220,7 +230,10 @@ const buildEmbeddedLineageScope = ({
   const singleLineage =
     singleTarget?.maxLossValue != null
       ? ({
-          schemaVersion: 3,
+          schemaVersion: lineageVersion,
+          ...(singleTarget.dataInputs
+            ? { dataInputs: singleTarget.dataInputs }
+            : {}),
           strategyRevision: singleTarget.strategyRevision,
           deploymentCompositionId: singleTarget.deploymentCompositionId,
           strategyPackageVersion: singleTarget.strategyPackageVersion,
@@ -241,7 +254,7 @@ const buildEmbeddedLineageScope = ({
         (total, target) => total + target.rowsWithLineage,
         0,
       ),
-      schemaVersion: 3,
+      schemaVersion: lineageVersion,
       lineageKey: singleLineage ? runtimeLineageKey(singleLineage) : null,
       strategyRevision: singleTarget?.strategyRevision ?? null,
       deploymentCompositionId,

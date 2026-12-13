@@ -28,8 +28,8 @@ import {
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
 const LINEAGE_FINGERPRINT_RE = /^[a-f0-9]{16}$/;
-const STRATEGY_REVISION_RE = /^sr1:[a-f0-9]{16}$/;
-const DEPLOYMENT_COMPOSITION_ID_RE = /^dc1:[a-f0-9]{16}$/;
+const STRATEGY_REVISION_RE = /^sr[12]:[a-f0-9]{16}$/;
+const DEPLOYMENT_COMPOSITION_ID_RE = /^dc[12]:[a-f0-9]{16}$/;
 const REQUIRED_LONG_WINDOWS = [1095, 1460, 1825] as const;
 const REQUIRED_DIAGNOSTIC_TERMINAL_WINDOWS = [365, 180, 90] as const;
 const MIN_RECENT_DIRECTION_REPAIR_EVENTS = 20;

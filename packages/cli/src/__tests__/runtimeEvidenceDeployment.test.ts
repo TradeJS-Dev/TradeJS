@@ -46,6 +46,44 @@ const snapshot = {
 };
 
 describe('runtime evidence deployment snapshot', () => {
+  it('validates provider bindings on mixed snapshots and rejects cross-version combinations', () => {
+    const binding = {
+      dataset: 'demo.flow',
+      mode: 'required',
+      params: {},
+      schemaVersion: 1,
+      projectionVersion: 1,
+      packageName: 'plugin-demo',
+      packageVersion: '1.2.3',
+      dependencies: {},
+      mappingHash: 'a'.repeat(64),
+      fields: ['usd'],
+    };
+    const strategy = {
+      ...snapshot.strategies[0],
+      strategyRevision: 'sr2:5555555555555555',
+      dataInputs: [binding],
+    };
+    const extended = {
+      ...snapshot,
+      schemaVersion: 3,
+      deploymentCompositionId: 'dc2:1111111111111111',
+      strategies: [strategy, snapshot.strategies[1]],
+    };
+    expect(parseRuntimeEvidenceDeploymentSnapshot(extended)).toEqual(extended);
+    for (const invalid of [
+      { ...extended, schemaVersion: 2 },
+      { ...extended, strategies: snapshot.strategies },
+      { ...extended, strategies: [{ ...strategy, dataInputs: [] }] },
+      { ...snapshot, strategies: [strategy] },
+      {
+        ...snapshot,
+        strategies: [{ ...snapshot.strategies[0], dataInputs: [binding] }],
+      },
+    ])
+      expect(() => parseRuntimeEvidenceDeploymentSnapshot(invalid)).toThrow();
+  });
+
   it('accepts only rows bound to the current embedded lineage', () => {
     const currentLineage = {
       schemaVersion: 3,

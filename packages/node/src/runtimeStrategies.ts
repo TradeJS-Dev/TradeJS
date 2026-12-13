@@ -1,3 +1,9 @@
+import { validateDataInputs, validDataBindings } from '@tradejs/core/config';
+import {
+  loadDataProviders,
+  resolveDataInputs,
+  prepareDataSnapshot,
+} from './dataProviders';
 import { parseJevConfig } from '@tradejs/core/jev';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -5,6 +11,8 @@ import path from 'node:path';
 import { getRuntimeControls } from '@tradejs/infra/runtimeControls';
 import { resolveTradingAccount } from '@tradejs/infra/tradingAccounts';
 import type {
+  DataBinding,
+  DataSnapshot,
   Interval,
   MarketUniverse,
   PortfolioStrategyEntry,
@@ -36,6 +44,8 @@ export interface RuntimePackageManifest {
 export interface ResolvedRuntimeStrategy {
   strategyName: string;
   strategyModule: string;
+  dataInputs?: readonly DataBinding[];
+  dataSnapshot?: DataSnapshot | null;
   strategyRevision: string;
   deploymentCompositionId: string;
   generation?: string;
@@ -58,6 +68,8 @@ export interface ResolvedRuntimeStrategy {
 interface ResolvedStrategyComposition {
   strategyName: string;
   strategyModule: string;
+  dataInputs?: readonly DataBinding[];
+  dataSnapshot?: DataSnapshot | null;
   strategyRevision: string;
   generation?: string;
   enabled: boolean;
@@ -116,6 +128,7 @@ const STRATEGY_KEYS = new Set([
   'generation',
   'enabled',
   'selection',
+  'dataInputs',
   'config',
 ]);
 const SELECTION_KEYS = new Set(['tickers']);
@@ -144,7 +157,7 @@ const normalizeForCanonicalJson = (value: unknown): unknown => {
   return value;
 };
 
-const revision = (prefix: 'dc1' | 'sr1', value: unknown) =>
+const revision = (prefix: 'dc1' | 'sr1' | 'dc2' | 'sr2', value: unknown) =>
   `${prefix}:${createHash('sha256')
     .update(JSON.stringify(normalizeForCanonicalJson(value)))
     .digest('hex')
@@ -157,7 +170,9 @@ export const computeStrategyRevision = ({
   strategyDependencyVersions,
   runtimePackageVersion,
   strategyConfig,
+  dataInputs,
 }: {
+  dataInputs?: readonly DataBinding[];
   strategyName: string;
   strategyPackage: string;
   strategyPackageVersion: string;
@@ -165,8 +180,17 @@ export const computeStrategyRevision = ({
   runtimePackageVersion: string;
   strategyConfig: StrategyConfig;
 }) =>
-  revision('sr1', {
-    schema: 'tradejs-strategy-revision/v1',
+  revision(dataInputs?.length ? 'sr2' : 'sr1', {
+    schema: dataInputs?.length
+      ? 'tradejs-strategy-revision/v2'
+      : 'tradejs-strategy-revision/v1',
+    ...(dataInputs?.length
+      ? {
+          dataInputs: [...dataInputs].sort((a, b) =>
+            a.dataset.localeCompare(b.dataset),
+          ),
+        }
+      : {}),
     strategyName,
     strategyPackage,
     strategyPackageVersion,
@@ -188,9 +212,14 @@ export const computeDeploymentCompositionId = (value: {
     enabled: boolean;
     selection?: RuntimeStrategySelection;
   }[];
-}) =>
-  revision('dc1', {
-    schema: 'tradejs-deployment-composition/v1',
+}) => {
+  const extended = value.strategies.some((s) =>
+    s.strategyRevision.startsWith('sr2:'),
+  );
+  return revision(extended ? 'dc2' : 'dc1', {
+    schema: extended
+      ? 'tradejs-deployment-composition/v2'
+      : 'tradejs-deployment-composition/v1',
     ...value,
     assetClasses: value.assetClasses
       ? [...value.assetClasses].sort((left, right) => left.localeCompare(right))
@@ -210,6 +239,7 @@ export const computeDeploymentCompositionId = (value: {
           : undefined,
       })),
   });
+};
 
 const readRuntimePackageManifest = async (
   projectRoot: string,
@@ -492,6 +522,8 @@ const verifyDeploymentDeclaration = (
   for (const [strategyName, strategyValue] of Object.entries(
     value.strategies,
   )) {
+    if (isRecord(strategyValue) && strategyValue.dataInputs !== undefined)
+      validateDataInputs(strategyValue.dataInputs);
     if (
       !strategyName.trim() ||
       !isRecord(strategyValue) ||
@@ -542,6 +574,7 @@ const loadRuntimeDeclaration = async (projectRoot: string) => {
   if (!projectConfig.runtime) {
     throw new Error('Runtime declaration is required in tradejs.config.ts');
   }
+  if (projectConfig.dataProviders?.length) await loadDataProviders(projectRoot);
   const declaration = projectConfig.runtime;
   // A portfolio entry owns its base interval and universe defaults. Resolve
   // that entry before filling missing fields in the project declaration.
@@ -645,6 +678,38 @@ const resolveStrategyComposition = async ({
       manifest: packageManifest,
     }),
   ]);
+  const dataInputs: DataBinding[] = [];
+  if (declaration.dataInputs?.length) {
+    if (strategyEntry.kind === 'portfolio')
+      throw Error('Configure provider inputs on candle strategies');
+    const catalog = await loadDataProviders(projectRoot);
+    for (const { input, fields, mappingHash, packageName } of resolveDataInputs(
+      catalog,
+      declaration.dataInputs,
+      strategyEntry.manifest,
+    )) {
+      const packageVersion = await resolveVerifiedPackageVersion({
+        projectRoot,
+        packageName,
+        manifest: packageManifest,
+      });
+      const dependencies = await resolveVerifiedStrategyDependencyVersions({
+        projectRoot,
+        strategyPackage: { name: packageName, projectPackage: false },
+        manifest: packageManifest,
+      });
+      dataInputs.push({
+        ...input,
+        packageName,
+        packageVersion,
+        dependencies,
+        fields,
+        mappingHash,
+      });
+    }
+    if (!validDataBindings(dataInputs))
+      throw Error('Invalid runtime provider versions');
+  }
   const parsedConfig = strategyEntry.parseConfig(declaration.config);
   if (!isRecord(parsedConfig)) {
     throw new Error(
@@ -667,7 +732,9 @@ const resolveStrategyComposition = async ({
   return {
     strategyName,
     strategyModule: pluginSource ?? strategyPackage.name,
+    ...(dataInputs.length ? { dataInputs } : {}),
     strategyRevision: computeStrategyRevision({
+      dataInputs,
       strategyName,
       strategyPackage: strategyPackage.name,
       strategyPackageVersion,
@@ -906,8 +973,41 @@ export const loadResolvedRuntimeStrategies = async ({
     }
     identities.add(identity);
   }
+  if (filtered.some((s) => s.dataInputs?.length)) {
+    const dataSnapshot = await prepareDataSnapshot(projectRoot);
+    return filtered.map((s) =>
+      s.dataInputs?.length ? { ...s, dataSnapshot } : s,
+    );
+  }
   return filtered;
 };
+
+export async function verifyProviderPackages(
+  projectRoot: string,
+  bindings: readonly DataBinding[],
+) {
+  if (!validDataBindings(bindings)) throw Error('Invalid provider bindings');
+  const manifest = await readRuntimePackageManifest(projectRoot);
+  for (const binding of bindings) {
+    const packageName = binding.packageName;
+    const version = await resolveVerifiedPackageVersion({
+      projectRoot,
+      packageName,
+      manifest,
+    });
+    const deps = await resolveVerifiedStrategyDependencyVersions({
+      projectRoot,
+      strategyPackage: { name: packageName, projectPackage: false },
+      manifest,
+    });
+    if (
+      version !== binding.packageVersion ||
+      JSON.stringify(normalizeForCanonicalJson(deps)) !==
+        JSON.stringify(normalizeForCanonicalJson(binding.dependencies))
+    )
+      throw Error('Provider evidence package mismatch: ' + packageName);
+  }
+}
 
 export const getRuntimeStrategyPackageMetadata = async ({
   strategyName,

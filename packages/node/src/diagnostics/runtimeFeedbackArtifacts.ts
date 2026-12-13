@@ -121,7 +121,7 @@ const parseManifest = (value: unknown): RuntimeFeedbackReplayManifest => {
     typeof manifest.deploymentId !== 'string' ||
     !manifest.deploymentId.trim() ||
     typeof manifest.deploymentCompositionId !== 'string' ||
-    !/^dc1:[a-f0-9]{16}$/.test(manifest.deploymentCompositionId) ||
+    !/^dc[12]:[a-f0-9]{16}$/.test(manifest.deploymentCompositionId) ||
     typeof manifest.userName !== 'string' ||
     !manifest.userName.trim() ||
     typeof manifest.createdAt !== 'number' ||

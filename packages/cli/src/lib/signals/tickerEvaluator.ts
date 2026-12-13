@@ -163,7 +163,11 @@ export const createSignalsTickerEvaluator =
         interval,
         makeOrders,
       });
+      let dataDecision: import('@tradejs/types').DataDecision | undefined;
       const runtimeLineage = await buildRuntimeLineage({
+        ...(runtimeStrategy.dataInputs
+          ? { dataInputs: runtimeStrategy.dataInputs }
+          : {}),
         strategyRevision,
         deploymentCompositionId,
         strategyPackageVersion,
@@ -209,6 +213,17 @@ export const createSignalsTickerEvaluator =
               strategyRevision,
               entriesPaused: controlState === 'entries_paused',
               runtimeLineage,
+              ...(runtimeStrategy.dataInputs
+                ? {
+                    dataRun: {
+                      inputs: runtimeStrategy.dataInputs,
+                      snapshot: runtimeStrategy.dataSnapshot,
+                      onDecision: (d) => {
+                        dataDecision = d;
+                      },
+                    },
+                  }
+                : {}),
               runtimeConfigSnapshot: {
                 userConfig: sourceStrategyConfig,
               },
@@ -281,6 +296,7 @@ export const createSignalsTickerEvaluator =
           runtimeConfigId: runtimeIdentity,
           strategyRevision,
           runtimeLineage,
+          ...(dataDecision ? { dataDecision } : {}),
           symbol,
           interval,
           universe,
@@ -342,6 +358,7 @@ export const createSignalsTickerEvaluator =
         runtimeConfigId: runtimeIdentity,
         strategyRevision,
         runtimeLineage,
+        ...(dataDecision ? { dataDecision } : {}),
         symbol,
         interval,
         universe,
