@@ -2,6 +2,7 @@ import { defineConfig } from 'tsup';
 
 export default defineConfig({
   entry: [
+    'src/dataProviders.ts',
     'src/tickerProfiles.ts',
 
     'src/jev.ts',
