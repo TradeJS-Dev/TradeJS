@@ -61,6 +61,7 @@ import { createSignalsRunner } from '../lib/signals/runner';
 import { loadRuntimeStrategies } from '../lib/signals/runtimeStrategies';
 import { runPortfolioLiveCycle } from '../lib/signals/portfolioLiveCycle';
 import { saveRuntimeDeploymentHeartbeat } from '@tradejs/infra/runtimeHeartbeats';
+import { logger } from '@tradejs/infra/logger';
 import { redisKeys, setData, setHashJsonFields } from '@tradejs/infra/redis';
 import { makeScreenshots, sendToTG } from '@tradejs/node/cli';
 
@@ -217,6 +218,7 @@ describe('signals daemon deployment reload', () => {
     'publishes executed portfolio signals with $notify notifications and cycle failure $cycleFails',
     async ({ notify, cycleFails }) => {
       const current = deployment(6);
+      const info = jest.spyOn(logger, 'info');
       jest.mocked(getRuntimeDeployment).mockResolvedValue(current);
       const strategyConfig = { MAX_LOSS_VALUE: 2 };
       const portfolioEntry: PortfolioStrategyEntry = {
@@ -293,6 +295,14 @@ describe('signals daemon deployment reload', () => {
         showSkipStats: false,
       }).runDaemon();
 
+      if (!cycleFails) {
+        expect(info).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /^strategy timing deployment=doubletap-forward interval=15 strategy=DoubleTap portfolioCycleMs=\d+\.\d{2}$/,
+          ),
+        );
+      }
+      info.mockRestore();
       expect(runPortfolioLiveCycle).toHaveBeenCalledWith(
         expect.objectContaining({
           entry: portfolioEntry,

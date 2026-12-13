@@ -188,6 +188,7 @@ export const createSignalsTickerEvaluator =
         previousEthData.length,
       ];
       let evaluation: Awaited<ReturnType<SignalsStrategyLifecycle['evaluate']>>;
+      const evaluationStart = performance.now();
       try {
         evaluation = await lifecycle.evaluate({
           key: lifecycleKey,
@@ -244,6 +245,12 @@ export const createSignalsTickerEvaluator =
       if (evaluation.action === 'duplicate' || evaluation.action === 'stale') {
         continue;
       }
+      if (stats) {
+        const elapsedMs = performance.now() - evaluationStart;
+        stats.evaluated += 1;
+        stats.sumMs += elapsedMs;
+        stats.maxMs = Math.max(stats.maxMs, elapsedMs);
+      }
       if (evaluation.action.startsWith('rebuilt_')) {
         logger.info(
           'Rebuilt signals strategy state (%s): %s %s',
@@ -252,7 +259,6 @@ export const createSignalsTickerEvaluator =
           symbol,
         );
       }
-      if (stats) stats.evaluated += 1;
       const signal = evaluation.result;
       if (!signal || typeof signal === 'string') {
         const reason =

@@ -1609,6 +1609,15 @@ describe('signals script', () => {
     await signals();
 
     expect(mocks.logger.info).toHaveBeenCalledWith('skip stats:');
+    for (const strategy of ['AdaptiveMomentumRibbon', 'TrendLine']) {
+      expect(mocks.logger.info).toHaveBeenCalledWith(
+        expect.stringMatching(
+          new RegExp(
+            String.raw`^strategy timing deployment=\S+ interval=15 strategy=${strategy} evaluated=1 sumMs=(\d+\.\d{2}) avgMs=\1 maxMs=\1$`,
+          ),
+        ),
+      );
+    }
     expect(mocks.logger.info).toHaveBeenCalledWith(
       'AdaptiveMomentumRibbon: evaluated=1, signals=1',
     );

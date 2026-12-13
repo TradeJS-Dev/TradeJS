@@ -5,6 +5,8 @@ import type { StrategyRuntimeConfig } from './runtimeStrategies';
 
 interface StrategySkipStats {
   evaluated: number;
+  sumMs: number;
+  maxMs: number;
   signals: number;
   reasons: Map<string, number>;
 }
@@ -26,11 +28,27 @@ export const createStrategySkipStats = (
       strategyName,
       {
         evaluated: 0,
+        sumMs: 0,
+        maxMs: 0,
         signals: 0,
         reasons: new Map<string, number>(),
       },
     ]),
   );
+
+export const logStrategyTimings = (
+  strategyStats: StrategySkipStatsMap,
+  deploymentId: string | undefined,
+  interval: string,
+) => {
+  // Ticker workers overlap. sumMs is cumulative time, not cycle duration.
+  for (const [name, { evaluated, sumMs, maxMs }] of strategyStats) {
+    const avgMs = evaluated ? sumMs / evaluated : 0;
+    logger.info(
+      `strategy timing deployment=${deploymentId ?? 'local'} interval=${interval} strategy=${name} evaluated=${evaluated} sumMs=${sumMs.toFixed(2)} avgMs=${avgMs.toFixed(2)} maxMs=${maxMs.toFixed(2)}`,
+    );
+  }
+};
 
 export const recordStrategyReason = (
   strategyStats: StrategySkipStatsMap,

@@ -71,7 +71,11 @@ import {
 } from './portfolioShadowCycle';
 import { runPortfolioLiveCycle } from './portfolioLiveCycle';
 import { buildRuntimeLineage } from '../runtimeLineage';
-import { createStrategySkipStats, logStrategySkipStats } from './skipStats';
+import {
+  createStrategySkipStats,
+  logStrategySkipStats,
+  logStrategyTimings,
+} from './skipStats';
 import { createRuntimeSignalEvaluationBuffer } from './evaluations';
 import { getTelegramDeliverableSignals } from './telegram';
 import {
@@ -745,6 +749,8 @@ export const createSignalsRunner = (
         });
       });
 
+      logStrategyTimings(strategyStats, deployment?.id, interval);
+
       if (config.notify) {
         await sendSignalNotifications(
           signals,
@@ -1066,6 +1072,7 @@ export const createSignalsRunner = (
           );
         }
       };
+      const cycleStart = performance.now();
       const outcome = live
         ? await runPortfolioLiveCycle({
             ...cycle,
@@ -1106,6 +1113,9 @@ export const createSignalsRunner = (
           });
       if (outcome) {
         evaluated = true;
+        logger.info(
+          `strategy timing deployment=${deployment.id} interval=${strategy.interval} strategy=${strategy.strategyName} portfolioCycleMs=${(performance.now() - cycleStart).toFixed(2)}`,
+        );
         logger.info(
           `portfolio ${live ? 'live' : 'shadow'} %s %s`,
           strategy.strategyName,
