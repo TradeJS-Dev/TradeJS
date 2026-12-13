@@ -5,6 +5,15 @@ description: Execute a scoped TradeJS strategy implementation or preregistered c
 
 # Strategy Backtest Research
 
+Перед новой гипотезой прочитай [историю](../strategy-research-review/SKILL.md)
+и [зафиксируй механизм](../strategy-hypothesis/SKILL.md). Если вопрос касается
+силы входа, используй [проверку сигнала](../strategy-signal-research/SKILL.md).
+Для конкуренции за места и правил допуска портфеля используй
+[сравнение портфелей](../strategy-portfolio-research/SKILL.md).
+При планировании ограничься чтением и описанием будущих проверок.
+При возобновлении соблюдай ранее зафиксированный протокол.
+
+
 Run operational research commands from `TradeJS-Project`, with `PROJECT_CWD`
 as the artifact/config root and `TRADEJS_SOURCE_REPOSITORY_ROOT` as the Git and
 build lineage root. Store `data/` and ignored `notes/` only under the project

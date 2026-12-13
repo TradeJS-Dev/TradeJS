@@ -5,6 +5,15 @@ description: Conduct a new bounded professional research lineage to improve one 
 
 # Strategy Improvement Research
 
+Перед новой гипотезой прочитай [историю](../strategy-research-review/SKILL.md)
+и [зафиксируй механизм](../strategy-hypothesis/SKILL.md). Если вопрос касается
+силы входа, используй [проверку сигнала](../strategy-signal-research/SKILL.md).
+Для конкуренции за места и правил допуска портфеля используй
+[сравнение портфелей](../strategy-portfolio-research/SKILL.md).
+При планировании ограничься чтением и описанием будущих проверок.
+При возобновлении соблюдай ранее зафиксированный протокол.
+
+
 Require one exact strategy name. Run operational commands from the TradeJS
 project. Before applying candidate source edits, create one dedicated strategy
 worktree per immutable research lineage from the exact frozen production or

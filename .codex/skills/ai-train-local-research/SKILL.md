@@ -5,6 +5,15 @@ description: Execute deterministic AI-gate research for a frozen TradeJS core/ex
 
 # AI Train Local Research
 
+Перед новой гипотезой прочитай [историю](../strategy-research-review/SKILL.md)
+и [зафиксируй механизм](../strategy-hypothesis/SKILL.md). Если вопрос касается
+силы входа, используй [проверку сигнала](../strategy-signal-research/SKILL.md).
+Для конкуренции за места и правил допуска портфеля используй
+[сравнение портфелей](../strategy-portfolio-research/SKILL.md).
+При планировании ограничься чтением и описанием будущих проверок.
+При возобновлении соблюдай ранее зафиксированный протокол.
+
+
 Run these commands with `PROJECT_CWD` pointing to `TradeJS-Project`, which owns
 `data/`, `notes/`, `.env`, and `tradejs.config.ts`. Set
 `TRADEJS_SOURCE_REPOSITORY_ROOT` to the exact framework or standalone strategy

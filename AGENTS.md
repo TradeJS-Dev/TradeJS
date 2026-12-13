@@ -69,6 +69,10 @@ from TradeJS-Project. Ordinary framework edits use the engineering skills above.
 | `$strategy-candidate-report` | Show the last selected candidate and its saved metrics. |
 | `$strategy-candidate-compare` | Compare the selected candidate with the deployed composition. |
 | `$strategy-factor-check` | Check relative strength versus BTC across Bybit USDT contracts on cached bars. |
+| `$strategy-research-review` | Review verified research history, failures and exposure. |
+| `$strategy-hypothesis` | Specify a falsifiable mechanism and stopping rules. |
+| `$strategy-signal-research` | Measure pretrade events against matched controls. |
+| `$strategy-portfolio-research` | Separate ordering and delayed-entry effects in portfolio replay. |
 | `$strategy-joint-loss` | Measure overlapping bad days for two frozen core variants. |
 | `$execution-shortfall` | Attribute one entry's price difference and fees from an execution calibration report. |
 | `$strategy-improvement-plan` | Propose an improvement plan from evidence. Planning ends before running experiments. |

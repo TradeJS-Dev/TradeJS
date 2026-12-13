@@ -1,0 +1,4 @@
+interface:
+  display_name: "Проверка сигнала"
+  short_description: "Измерить движение после сигнала до открытия позиции"
+  default_prompt: "Примени $strategy-signal-research к выбранной стратегии."

@@ -219,6 +219,9 @@ export const buildProjectFiles = (
         scripts: {
           dev: 'tradejs-app dev',
           backtest: 'tradejs backtest',
+          'research:core': 'tradejs research:core',
+          'research:signal': 'tradejs research:signal',
+          'research:strategy': 'tradejs research:strategy',
           'mcp:worker': 'tradejs mcp-worker',
           doctor: 'tradejs doctor --skip-ml',
           'infra-up': 'tradejs infra-up',
@@ -299,6 +302,7 @@ the strategy explicitly. It compares frozen configurations and searches filters.
 Use \`$strategy-improvement-research\` to orchestrate a full
 bounded lineage, \`$strategy-backtest-research\` for one preregistered core
 experiment, and \`$ai-train-local-research\` for the frozen gate stage.
+Use \`$strategy-research-review\`, \`$strategy-hypothesis\`, \`$strategy-signal-research\`, \`$strategy-portfolio-research\` for archive review, preregistration, signal checks and portfolio comparisons.
 Use \`$strategy-factor-check\` for relative strength versus BTC,
 \`$strategy-joint-loss\` for overlapping loss days, and
 \`$execution-shortfall\` to explain one entry's execution costs.

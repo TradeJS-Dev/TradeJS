@@ -32,6 +32,10 @@ set in `.codex/skills`. The supporting skills execute one bounded operation:
   research grid or explicitly promote it into the Git-owned Project;
 - `$runtime-parity-mismatch-analysis` — diagnose an existing parity artifact.
 - `$strategy-factor-check` — evaluate relative strength against BTC on cached Bybit USDT candles.
+- `$strategy-research-review` — Review verified research history, failures and exposure.
+- `$strategy-hypothesis` — Specify a falsifiable mechanism and stopping rules.
+- `$strategy-signal-research` — Measure pretrade events against matched controls.
+- `$strategy-portfolio-research` — Separate ordering and delayed-entry effects in portfolio replay.
 - `$strategy-joint-loss` — measure simultaneous loss days in two completed core research runs.
 - `$execution-shortfall` — explain one observed entry's price difference and fees.
 

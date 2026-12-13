@@ -1,0 +1,4 @@
+interface:
+  display_name: "Проверяемая гипотеза"
+  short_description: "Зафиксировать ожидаемое изменение и критерии остановки"
+  default_prompt: "Примени $strategy-hypothesis к выбранной стратегии."

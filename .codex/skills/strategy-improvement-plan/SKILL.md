@@ -5,6 +5,15 @@ description: Analyze how one TradeJS strategy could be improved from its source,
 
 # Strategy Improvement Plan
 
+Перед новой гипотезой прочитай [историю](../strategy-research-review/SKILL.md)
+и [зафиксируй механизм](../strategy-hypothesis/SKILL.md). Если вопрос касается
+силы входа, используй [проверку сигнала](../strategy-signal-research/SKILL.md).
+Для конкуренции за места и правил допуска портфеля используй
+[сравнение портфелей](../strategy-portfolio-research/SKILL.md).
+При планировании ограничься чтением и описанием будущих проверок.
+При возобновлении соблюдай ранее зафиксированный протокол.
+
+
 Require one exact strategy name. Read the strategy repository rules, source,
 tests, latest selected candidate, production composition, prior candidate
 ledger, rejection reasons, and available signal-to-exit traces.

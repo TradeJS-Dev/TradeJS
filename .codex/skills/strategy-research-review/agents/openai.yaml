@@ -1,0 +1,4 @@
+interface:
+  display_name: "Обзор исследований"
+  short_description: "Проверить прошлые попытки и повторное использование истории"
+  default_prompt: "Примени $strategy-research-review к выбранной стратегии."

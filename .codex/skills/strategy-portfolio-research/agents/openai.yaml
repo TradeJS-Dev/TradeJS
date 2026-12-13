@@ -1,0 +1,4 @@
+interface:
+  display_name: "Вклад правил портфеля"
+  short_description: "Разделить эффект очередности и дополнительных входов"
+  default_prompt: "Примени $strategy-portfolio-research к выбранной стратегии."
