@@ -51,6 +51,7 @@ export type PrepareMarketContextForRunParams = {
   aiEnabled?: boolean;
   mlEnabled?: boolean;
   strategyNames?: string[];
+  dataRun?: import('@tradejs/types').DataRun;
   log?: (message: string) => void;
 };
 
@@ -332,6 +333,62 @@ export const prepareMarketContextForRun = async (
   const timeOperation = <T>(label: string, operation: () => Promise<T>) =>
     runTimedOperation(label, operation, log);
   const requirements = await resolveMarketContextRunRequirements(params);
+  const run = params.dataRun;
+  if (run?.inputs.length) {
+    const { loadDataProviders, resolveDataInputs, providerCoverage } =
+      await import('@tradejs/node/dataProviders');
+    const catalog = await loadDataProviders(params.projectRoot);
+    for (const name of new Set(params.strategyNames ?? [])) {
+      const sources = resolveDataInputs(
+        catalog,
+        run.inputs,
+        getStrategyManifest(name, params.projectRoot),
+      );
+      for (const { dataset } of sources) {
+        const rule = dataset.subject;
+        const symbols = new Set(params.symbols);
+        const subjects =
+          rule.kind === 'global'
+            ? ['global']
+            : rule.kind === 'symbol'
+              ? [...symbols]
+              : [
+                  ...new Set(
+                    rule.mappings
+                      .filter(
+                        (m) =>
+                          symbols.has(m.symbol) &&
+                          m.to > params.startMs &&
+                          m.from < params.endMs,
+                      )
+                      .map((m) => m.subject),
+                  ),
+                ];
+        if (!subjects.length) {
+          log('Unmapped provider dataset ' + dataset.id);
+          continue;
+        }
+        const report = await providerCoverage({
+          projectRoot: params.projectRoot,
+          dataset: dataset.id,
+          subjects,
+          from: Math.max(0, params.startMs - dataset.lookbackMs),
+          to: params.endMs + (dataset.lookaheadMs ?? 0),
+          snapshot: run.snapshot ?? undefined,
+        });
+        log(
+          'Offline provider coverage ' +
+            JSON.stringify({
+              dataset: dataset.id,
+              snapshot: report.snapshot,
+              gaps: report.subjects
+                .filter((s) => s.gaps.length)
+                .map((s) => ({ subject: s.subject, gaps: s.gaps })),
+            }),
+        );
+      }
+    }
+  }
   const readableSources = (
     Object.entries(requirements) as Array<
       [

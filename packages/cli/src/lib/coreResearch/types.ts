@@ -40,6 +40,8 @@ export type CoreResearchThresholdRule = {
 };
 
 export type CoreResearchSpec = {
+  dataInputs?: readonly import('@tradejs/types').DataInput[];
+  dataSnapshot?: import('@tradejs/types').DataSnapshot;
   schema: typeof CORE_RESEARCH_SCHEMA;
   researchId: string;
   stage: 'screen' | 'isolated_long' | 'confirmation';

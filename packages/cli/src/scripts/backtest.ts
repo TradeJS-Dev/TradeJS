@@ -110,7 +110,11 @@ type BacktestReportRow = {
 
 type PersistedBacktestResultEntry = Pick<
   TestWorkerResult,
-  'orderLogId' | 'stat' | 'executionCostModel' | 'researchTraceSummary'
+  | 'orderLogId'
+  | 'stat'
+  | 'executionCostModel'
+  | 'researchTraceSummary'
+  | 'dataSummary'
 > & {
   test: Pick<
     TestWorkerResult['test'],
@@ -122,6 +126,7 @@ type PersistedBacktestResultEntry = Pick<
     | 'symbol'
     | 'strategyName'
     | 'strategyConfig'
+    | 'dataRun'
     | 'executionCosts'
     | 'executionCostsCacheOnly'
     | 'connectorName'
@@ -143,6 +148,7 @@ export const toPersistedBacktestResultEntry = (
   stat: result.stat,
   executionCostModel: result.executionCostModel,
   researchTraceSummary: result.researchTraceSummary,
+  ...(result.dataSummary ? { dataSummary: result.dataSummary } : {}),
   test: {
     userName: result.test.userName,
     name: result.test.name,
@@ -152,6 +158,7 @@ export const toPersistedBacktestResultEntry = (
     symbol: result.test.symbol,
     strategyName: result.test.strategyName,
     strategyConfig: result.test.strategyConfig,
+    ...(result.test.dataRun ? { dataRun: result.test.dataRun } : {}),
     executionCosts: result.test.executionCosts,
     executionCostsCacheOnly: result.test.executionCostsCacheOnly,
     connectorName: result.test.connectorName,
@@ -547,6 +554,10 @@ const loadBacktestRunForContinue = async (): Promise<{
   if (!flags.continue) {
     return null;
   }
+  if (flags.dataInputs != null || flags.dataSnapshot != null)
+    throw Error(
+      'Continued backtests use the frozen provider inputs and snapshot',
+    );
   if (flags.executionCosts != null) {
     throw new Error(
       'A continued run uses its frozen executionCosts; start a new run to change costs',

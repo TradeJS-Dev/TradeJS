@@ -1,3 +1,4 @@
+import { validateDataInputs } from '@tradejs/core/config';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -91,6 +92,21 @@ export const validateCoreResearchSpec = (value: unknown): CoreResearchSpec => {
     assert(
       spec.parentResearchIds.every((id) => RESEARCH_ID_RE.test(id)),
       'parentResearchIds must contain filesystem-safe research IDs',
+    );
+  }
+  if (spec.dataInputs !== undefined || spec.dataSnapshot !== undefined) {
+    validateDataInputs(spec.dataInputs);
+    const snapshot = spec.dataSnapshot;
+    assert(
+      Boolean(
+        spec.dataInputs.length &&
+          snapshot &&
+          /^[a-f0-9]{64}$/.test(snapshot.hash) &&
+          /^[a-f0-9]{64}$/.test(snapshot.scope) &&
+          Number.isSafeInteger(snapshot.sequence) &&
+          snapshot.sequence >= 0,
+      ),
+      'Freeze dataInputs and dataSnapshot together',
     );
   }
   assert(Boolean(spec.strategy?.trim()), 'strategy is required');

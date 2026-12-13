@@ -428,6 +428,25 @@ export const prepareRunEnvironment = async (
   return preparedRun;
 };
 
+import { validateDataInputs } from '@tradejs/core/config';
+import { prepareDataSnapshot } from '@tradejs/node/dataProviders';
+
+const resolveBacktestData = async () => {
+  if (flags.dataInputs == null && flags.dataSnapshot == null) return;
+  const inputs: unknown = JSON.parse(String(flags.dataInputs));
+  validateDataInputs(inputs);
+  if (!inputs.length) throw Error('Expected non-empty --dataInputs');
+  const expected =
+    flags.dataSnapshot == null
+      ? undefined
+      : JSON.parse(String(flags.dataSnapshot));
+  if (flags.dataSnapshot != null && !expected)
+    throw Error('Invalid --dataSnapshot');
+  const snapshot = await prepareDataSnapshot(projectRoot, expected);
+  if (!snapshot) throw Error('Provider archive unavailable for this backtest');
+  return { inputs, snapshot };
+};
+
 export const buildPreparedTestSuite = async ({
   testSuite,
   window,
@@ -439,6 +458,7 @@ export const buildPreparedTestSuite = async ({
   preloadStart: number;
   isReplay: boolean;
 }): Promise<TestSuite | null> => {
+  const dataRun = await resolveBacktestData();
   const mlEnabled = Boolean(flags.ml);
   const executionCosts =
     flags.executionCosts == null
@@ -457,6 +477,7 @@ export const buildPreparedTestSuite = async ({
     .map((test) => ({
       ...test,
       interval,
+      ...(dataRun ? { dataRun } : {}),
       executionCosts: executionCosts ?? test.executionCosts,
       executionCostsCacheOnly: Boolean(flags.cacheOnly),
       strategyConfig: {
@@ -499,6 +520,7 @@ export const buildPreparedTestSuite = async ({
 
   await prepareMarketContextForRun({
     mode: 'backtest',
+    ...(dataRun ? { dataRun } : {}),
     userName,
     projectRoot,
     symbols: preparedSuite.map((test) => test.symbol),

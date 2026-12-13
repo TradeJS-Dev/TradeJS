@@ -90,6 +90,7 @@ export const buildBacktestTestKey = (test: Test) =>
     researchTrace: Boolean(test.researchTrace),
     options: test.options,
     strategyConfig: test.strategyConfig,
+    ...(test.dataRun ? { dataRun: test.dataRun } : {}),
     executionCosts: test.executionCosts,
     executionCostsCacheOnly: Boolean(test.executionCostsCacheOnly),
     strategyName: test.strategyName,

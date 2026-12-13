@@ -80,6 +80,14 @@ args.option(
   ['k', 'marketCoverage'],
   'Require a Bybit market coverage report for the entire run window',
 );
+args.option(
+  ['i', 'dataInputs'],
+  'JSON array of declared provider inputs for offline backtesting',
+);
+args.option(
+  ['z', 'dataSnapshot'],
+  'Frozen provider snapshot JSON from data:coverage',
+);
 args.option(['t', 'tickers'], 'Selected tickers');
 args.option(
   ['J', 'executionCosts'],

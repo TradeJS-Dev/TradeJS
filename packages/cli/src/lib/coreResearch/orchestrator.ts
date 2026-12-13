@@ -678,6 +678,8 @@ export const validateCoreResearchRunCommand = (params: {
   const { spec, variant } = params;
   const command = variant.command ?? [];
   const failures: string[] = [];
+  if (commandHas(command, ['--dataInputs', '--dataSnapshot', '-i', '-z']))
+    failures.push('Provider inputs are owned by the research spec');
   if (commandHas(command, ['--executionCosts']))
     failures.push('executionCosts is owned by the research spec');
   if (!commandHas(command, ['--ai', '-A'])) failures.push('--ai');
@@ -742,6 +744,14 @@ export const runCoreResearch = async (params: {
       await runCommand({
         command: [
           ...variant.command,
+          ...(spec.dataInputs
+            ? [
+                '--dataInputs',
+                JSON.stringify(spec.dataInputs),
+                '--dataSnapshot',
+                JSON.stringify(spec.dataSnapshot),
+              ]
+            : []),
           '--executionCosts',
           JSON.stringify(spec.execution.costs),
         ],
