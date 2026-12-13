@@ -17,6 +17,7 @@ import type {
 } from '@tradejs/types';
 import { loadDataProviders, providerScope } from './catalog';
 import { providerGaps, utcDayMs } from './selection';
+import { matchingScheduleWindows, sealSchedule } from './schedule';
 
 type Query = DataRange & {
   projectRoot: string;
@@ -65,6 +66,8 @@ function validRow(r: DataRecord) {
     !r ||
     !validOrigin(r) ||
     !isDataParams(r.value) ||
+    (r.children !== undefined &&
+      (!Array.isArray(r.children) || !r.children.every(isDataParams))) ||
     typeof r.key !== 'string' ||
     !r.key.trim() ||
     r.key.length > 500 ||
@@ -193,6 +196,12 @@ export async function collectProvider(
   }
   if (!pages.at(-1)?.complete || !pages.some((p) => p.coverage.length))
     throw Error('Incomplete provider coverage');
+  if (ds.schedule) {
+    if (pages.length !== 1) throw Error('Expected one complete schedule');
+    pages[0] = await sealSchedule(pages[0], request, key, base);
+    size = Buffer.byteLength(JSON.stringify(pages[0]));
+    if (size > 64 * 1024 * 1024) throw Error('Schedule window too large');
+  }
   const result = await publishProviderPages(
     key,
     pages,
@@ -213,7 +222,7 @@ export async function collectProvider(
 export async function providerCoverage(
   q: Query & { snapshot?: import('@tradejs/types').DataSnapshot },
 ) {
-  const { key } = await partition(q);
+  const { key, ds } = await partition(q);
   const snapshot = await pinProviderSnapshot(key.scope, q.snapshot);
   const asOf = Date.now();
   const subjects = [];
@@ -225,10 +234,17 @@ export async function providerCoverage(
       from: q.from,
       to: q.to,
     });
-    const live = archive.coverage.filter(
+    const visible = archive.coverage.filter(
       (c) => c.availableAt <= asOf && c.provenance !== 'reconstructed',
     );
-    const latest = live.reduce((t, c) => Math.max(c.to, t), 0);
+    const matching = ds.schedule ? matchingScheduleWindows(visible) : visible;
+    const live = ds.schedule
+      ? matching.filter((c) => asOf - c.availableAt <= ds.maxAgeMs)
+      : matching;
+    const latest = matching.reduce(
+      (t, c) => Math.max(ds.schedule ? c.availableAt : c.to, t),
+      0,
+    );
     subjects.push({
       subject,
       versions: archive.rows.length,

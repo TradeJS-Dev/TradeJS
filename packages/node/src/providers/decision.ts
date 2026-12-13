@@ -23,6 +23,7 @@ import {
   subjectAt,
   utcDayMs,
 } from './selection';
+import { selectSchedule } from './schedule';
 
 type Resolved = ReturnType<typeof resolveDataInputs>[number];
 export async function prepareDataSnapshot(
@@ -183,9 +184,10 @@ async function project(
   const base = {
     asOf: t,
     ...(periodEnd === undefined ? {} : { periodEnd }),
-    values: ds.dailyGroup
-      ? Object.fromEntries(fields.map((k) => [k, null]))
-      : {},
+    values:
+      ds.dailyGroup || ds.schedule
+        ? Object.fromEntries(fields.map((k) => [k, null]))
+        : {},
     revisionHash: providerHash({ input, subject, mappingHash, t }),
   };
   const absent = (status: DataStatus, revisionHash = base.revisionHash) => ({
@@ -199,8 +201,10 @@ async function project(
   if (!subject) return absent('unmapped');
   if (!archive) return absent('unavailable');
   try {
-    const from = (periodEnd ?? t) - ds.lookbackMs,
-      to = periodEnd ?? t + (ds.lookaheadMs ?? 0);
+    // The archive uses half-open millisecond intervals. Schedules include
+    // the right endpoint and exclude an unlock exactly at the decision.
+    const from = ds.schedule ? t + 1 : (periodEnd ?? t) - ds.lookbackMs,
+      to = periodEnd ?? t + (ds.lookaheadMs ?? 0) + (ds.schedule ? 1 : 0);
     const diagnostic = plan.run.diagnostic === true;
     const coverage = archive.coverage.filter(
       (c) =>
@@ -209,7 +213,21 @@ async function project(
         c.from < to &&
         c.to > from,
     );
-    const rows = selectProviderRows(archive.rows, t, from, to, diagnostic);
+    const schedule = ds.schedule
+      ? selectSchedule(
+          archive.rows,
+          coverage,
+          input.params,
+          t,
+          from,
+          to,
+          ds.maxAgeMs,
+          diagnostic,
+        )
+      : undefined;
+    const rows =
+      schedule?.rows ??
+      selectProviderRows(archive.rows, t, from, to, diagnostic);
     const revisionHash = providerHash({
       input,
       subject,
@@ -217,6 +235,8 @@ async function project(
       rows,
       coverage,
     });
+    if (schedule && schedule.status !== 'available')
+      return absent(schedule.status, revisionHash);
     if (!coverage.length) return absent('unavailable', revisionHash);
     const last = coverage.reduce((end, c) => Math.max(c.to, end), 0);
     if ((periodEnd ?? last) < t - ds.maxAgeMs)
@@ -268,7 +288,9 @@ async function project(
     const values: Record<string, string | boolean | number | null> = {};
     for (const k of fields) {
       const v = output.values[k];
-      if (v == null) {
+      if (v === null && ds.fields[k].nullable && !output.missing?.[k])
+        values[k] = null;
+      else if (v == null) {
         const reason = output.missing?.[k];
         missing[k] = typeof reason === 'string' && reason ? reason : 'missing';
         values[k] = null;
