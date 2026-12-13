@@ -161,7 +161,11 @@ export async function publishProviderPages(
     locked = true;
     const seal = () =>
       client.query(
-        'UPDATE provider_batches SET sealed_at=ceil(extract(epoch from clock_timestamp())*1000)::bigint WHERE scope=$1 AND sealed_at IS NULL',
+        // A collector clock ahead of PostgreSQL must not expose coverage before its rows.
+        `UPDATE provider_batches SET sealed_at=GREATEST(
+          (manifest->>'observedAt')::bigint,
+          ceil(extract(epoch from clock_timestamp())*1000)::bigint
+        ) WHERE scope=$1 AND sealed_at IS NULL`,
         [scope],
       );
     await seal();

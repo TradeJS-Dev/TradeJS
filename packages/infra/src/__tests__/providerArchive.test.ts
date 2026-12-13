@@ -138,6 +138,25 @@ integration(
         updates: 0,
         repeats: 1,
       });
+      const skew = Date.now() + 60000;
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(skew);
+      try {
+        const ahead = await commit(await pinProviderSnapshot(scope), {
+          ...observed,
+          rows: [{ ...correction, key: 'clock-skew', sourceRevision: 1 }],
+          coverage: [
+            { ...observed.coverage[0], provenance: 'observed', from: 101 },
+          ],
+        });
+        const archive = await read(ahead.snapshot);
+        const row = archive.rows.find((r) => r.key === 'clock-skew')!;
+        expect(row.availableAt).toBeGreaterThanOrEqual(skew);
+        expect(archive.coverage.find((c) => c.from === 101)?.availableAt).toBe(
+          row.availableAt,
+        );
+      } finally {
+        clock.mockRestore();
+      }
       await pool.query(
         "UPDATE pg_temp.provider_observations SET content_hash='changed' WHERE revision=1",
       );
