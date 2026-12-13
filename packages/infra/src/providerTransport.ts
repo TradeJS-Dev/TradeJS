@@ -9,7 +9,7 @@ export function createCollectorTransport(
   let requests = 0,
     bytes = 0;
   const io: CollectorIO = {
-    async *read({ resource, query }) {
+    async *read({ resource, query, dateRange }) {
       const r = Object.hasOwn(resources, resource)
         ? resources[resource]
         : undefined;
@@ -23,6 +23,20 @@ export function createCollectorTransport(
         url.hash
       )
         throw Error('Invalid provider endpoint');
+      if (r.dateRangePath || dateRange !== undefined) {
+        if (
+          !r.dateRangePath ||
+          !dateRange ||
+          !Number.isSafeInteger(dateRange.from) ||
+          !Number.isSafeInteger(dateRange.to) ||
+          dateRange.from < 0 ||
+          dateRange.from >= dateRange.to ||
+          dateRange.to > Date.UTC(10000, 0, 1)
+        )
+          throw Error('Invalid provider date range');
+        const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+        url.pathname += '/' + day(dateRange.from) + '/' + day(dateRange.to - 1);
+      }
       for (const [name, value] of Object.entries(query)) {
         if (typeof value !== 'string') throw Error('Invalid provider query');
         url.searchParams.set(name, value);

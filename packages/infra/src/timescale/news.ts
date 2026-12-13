@@ -5,6 +5,8 @@ import {
   WORLD_NEWS_MARKETS,
   WORLD_NEWS_TYPES,
   type NewsArchive,
+  type NewsEvent,
+  type NewsCoverage,
 } from '@tradejs/types';
 import { getPool } from './pool';
 import { queryMarketContext } from './query';
@@ -12,12 +14,59 @@ import { queryMarketContext } from './query';
 const isTime = (v: unknown): v is number =>
   typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
+const releaseMetrics = {
+  'us.cpi': 'core_cpi_mom',
+  'us.pce': 'core_pce_mom',
+  'us.employment': 'nonfarm_payrolls_change',
+  'us.fomc.decision': 'target_rate_upper',
+} as const;
+
+function validSource(row: NewsEvent | NewsCoverage, version: number) {
+  if ((row.provider === 'trading-economics') !== (version === 2)) return false;
+  if (row.provenance === 'verified')
+    return version === 2 && typeof row.proof === 'string' && !!row.proof.trim();
+  return row.provenance === 'observed' || row.provenance === 'reconstructed';
+}
+
+function validRelease(event: NewsEvent) {
+  const r = event.release;
+  if (
+    !r ||
+    event.publication ||
+    event.world ||
+    event.timeZone !== 'America/New_York' ||
+    !Object.hasOwn(releaseMetrics, event.type) ||
+    r.metric !== releaseMetrics[event.type as keyof typeof releaseMetrics] ||
+    typeof r.period !== 'string' ||
+    !r.period.trim() ||
+    (event.type !== 'us.fomc.decision' &&
+      !/^\d{4}-(0[1-9]|1[0-2])$/.test(r.period)) ||
+    r.unit !== (event.type === 'us.employment' ? 'jobs' : 'percent') ||
+    !(r.forecast === null || Number.isFinite(r.forecast)) ||
+    (event.precision === 'day' &&
+      (event.publishedAt !== null || event.scheduledAt !== null)) ||
+    (event.status === 'scheduled' &&
+      event.precision === 'minute' &&
+      event.scheduledAt === null)
+  )
+    return false;
+  if (event.status !== 'published') return event.facts === undefined;
+  const fact = event.facts?.[0];
+  return (
+    event.facts?.length === 1 &&
+    fact?.metric === r.metric &&
+    fact.period === r.period &&
+    fact.unit === r.unit &&
+    fact.consensus === undefined
+  );
+}
+
 export function validateNewsArchive(
   input: unknown,
 ): asserts input is NewsArchive {
   const data = input as NewsArchive;
   if (
-    data?.schemaVersion !== 1 ||
+    (data?.schemaVersion !== 1 && data?.schemaVersion !== 2) ||
     !Array.isArray(data.events) ||
     !Array.isArray(data.coverage)
   )
@@ -95,7 +144,10 @@ export function validateNewsArchive(
         'UTC',
       ].includes(event.timeZone) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(event.eventDay) ||
-      !['observed', 'reconstructed'].includes(event.provenance) ||
+      !validSource(event, data.schemaVersion) ||
+      (data.schemaVersion === 2
+        ? !validRelease(event)
+        : event.release !== undefined) ||
       !isTime(event.availableAt) ||
       (event.scheduledAt !== null && !isTime(event.scheduledAt)) ||
       (event.publishedAt !== null &&
@@ -134,7 +186,8 @@ export function validateNewsArchive(
       !isTime(row.start) ||
       !isTime(row.end) ||
       row.start >= row.end ||
-      !['observed', 'reconstructed'].includes(row.provenance)
+      !validSource(row, data.schemaVersion) ||
+      (data.schemaVersion === 2 && !isTime(row.availableAt))
     ) {
       throw new Error('Invalid news coverage');
     }
@@ -198,6 +251,8 @@ async function writeNewsArchive(
   preserveFirstObservation: boolean,
 ) {
   validateNewsArchive(input);
+  if (input.schemaVersion !== 1)
+    throw Error('Project news must stay in the scoped provider archive');
   if (process.env.TRADEJS_TIMESCALE_READ_ONLY === 'true') {
     throw new Error('Cannot import news into read-only Timescale');
   }
@@ -242,6 +297,7 @@ export async function readNewsArchive(
   asOf: number,
   start: number,
   end: number,
+  includeOfficialHistory = false,
 ): Promise<NewsArchive> {
   const { rows } = await queryMarketContext<{
     events: NewsArchive['events'];
@@ -249,20 +305,27 @@ export async function readNewsArchive(
   }>(
     `
     WITH latest AS (
-      SELECT DISTINCT ON (provider,event_id) event FROM market_news_events
+      SELECT DISTINCT ON (provider,event_id) provider,event_id,event FROM market_news_events
       WHERE available_at <= $1 ORDER BY provider,event_id,revision DESC
-    )
-    SELECT
-      COALESCE((SELECT jsonb_agg(event) FROM latest WHERE
+    ), selected AS (
+      SELECT * FROM latest WHERE
         COALESCE(CASE WHEN event ? 'world' THEN (event->>'availableAt')::bigint END,
           (event->>'publishedAt')::bigint,(event->>'scheduledAt')::bigint,
           extract(epoch from ((event->>'eventDay')::date::timestamp AT TIME ZONE 'UTC'))::bigint*1000)
-          BETWEEN $2 AND $3), '[]') AS events,
+          BETWEEN $2 AND $3
+    ), revisions AS (
+      SELECT event FROM selected
+      UNION ALL
+      SELECT h.event FROM market_news_events h JOIN selected s USING(provider,event_id)
+      WHERE $4 AND h.provider IN ('bls','bea','fed') AND h.available_at <= $1
+        AND h.revision < (s.event->>'revision')::integer
+    )
+    SELECT COALESCE((SELECT jsonb_agg(event) FROM revisions), '[]') AS events,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('provider',provider,'start',start_at,
          'end',end_at,'provenance',provenance))
         FROM market_news_coverage WHERE start_at <= $1 AND end_at > $1), '[]') AS coverage
   `,
-    [asOf, start, end],
+    [asOf, start, end, includeOfficialHistory],
     { timeoutMs: 2000 },
   );
   return { schemaVersion: 1, ...rows[0] };

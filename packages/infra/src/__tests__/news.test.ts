@@ -169,3 +169,59 @@ test('accepts native release clocks for continental Europe, the UK and US PCE', 
   }));
   expect(() => validateNewsArchive({ ...batch, events })).not.toThrow();
 });
+
+test('validates scoped calendar revisions independently of the global v1 archive', async () => {
+  const release = {
+    metric: 'core_cpi_mom',
+    period: '2025-01',
+    unit: 'percent',
+    forecast: 0.2,
+  };
+  const source = {
+    ...event,
+    provider: 'trading-economics',
+    status: 'scheduled',
+    publishedAt: null,
+    release,
+    provenance: 'verified',
+    proof: 'vintage-1',
+  };
+  const coverage = {
+    provider: source.provider,
+    provenance: 'verified',
+    proof: 'vintage-1',
+    start: 1,
+    end: 20,
+    availableAt: 11,
+  };
+  const calendar = { schemaVersion: 2, events: [source], coverage: [coverage] };
+  expect(() => validateNewsArchive(calendar)).not.toThrow();
+  for (const invalid of [
+    { ...calendar, schemaVersion: 1 },
+    { ...calendar, coverage: [{ ...coverage, proof: '' }] },
+    { ...calendar, coverage: [{ ...coverage, availableAt: undefined }] },
+    { ...calendar, events: [event] },
+    ...[
+      { proof: '' },
+      { release: undefined },
+      { release: { ...release, forecast: NaN } },
+      { release: { ...release, metric: 'cpi' } },
+      { release: { ...release, period: '2025-00' } },
+      { release: { ...release, unit: 'jobs' } },
+      { precision: 'day' },
+      {
+        status: 'published',
+        publishedAt: 10,
+        facts: [
+          {
+            ...release,
+            actual: 0.3,
+            consensus: { value: 0.2, availableAt: 1 },
+          },
+        ],
+      },
+    ].map((change) => ({ ...calendar, events: [{ ...source, ...change }] })),
+  ])
+    expect(() => validateNewsArchive(invalid)).toThrow();
+  await expect(importNewsArchive(calendar)).rejects.toThrow('scoped');
+});

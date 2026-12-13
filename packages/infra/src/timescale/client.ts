@@ -12,4 +12,5 @@ export {
   importNewsPublications,
   importWorldNews,
   readNewsArchive,
+  validateNewsArchive,
 } from './news';

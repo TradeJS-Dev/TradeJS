@@ -71,3 +71,32 @@ it('fails before dispatch on missing credentials, cancellation and insecure URLs
   await expect(read(client)).rejects.toThrow();
   expect(global.fetch).toHaveBeenCalledTimes(1);
 });
+
+it('appends inclusive UTC dates only to declared range resources', async () => {
+  const send = jest.fn().mockResolvedValue(new Response('[]'));
+  global.fetch = send;
+  const { io } = createCollectorTransport(
+    {
+      dates: { url: 'https://example.invalid/calendar', dateRangePath: true },
+      other: { url: 'https://example.invalid/other' },
+    },
+    1,
+    new AbortController().signal,
+  );
+  const request = (
+    resource: string,
+    dateRange?: { from: number; to: number },
+  ) =>
+    io.read({ resource, query: {}, dateRange })[Symbol.asyncIterator]().next();
+  const range = { from: Date.UTC(2026, 1, 1, 14), to: Date.UTC(2026, 1, 3) };
+  await expect(request('other', range)).rejects.toThrow('date range');
+  await expect(request('dates')).rejects.toThrow('date range');
+  await expect(request('dates', { ...range, to: NaN })).rejects.toThrow(
+    'date range',
+  );
+  await request('dates', range);
+  expect(String(send.mock.calls[0][0])).toBe(
+    'https://example.invalid/calendar/2026-02-01/2026-02-02',
+  );
+  expect(send).toHaveBeenCalledTimes(1);
+});

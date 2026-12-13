@@ -1,5 +1,5 @@
 import type { AiFeatureDefinition, AiFeaturePrimitive } from './aiFeatures';
-import type { NewsArchive } from './news';
+import type { NewsArchive, NewsGateFeatures } from './news';
 
 export type DataParams = Readonly<Record<string, AiFeaturePrimitive>>;
 export type DataInput = {
@@ -56,6 +56,8 @@ export type DataObservation = DataRecord & {
 export type DataRange = { from: number; to: number };
 export type DataCoverageInterval = DataRange & {
   subject: string;
+  /** Event identities actually returned by a calendar check, including unchanged rows. */
+  confirmedKeys?: readonly string[];
   /** Collector supplies the entitlement identity. The host seals the event list. */
   schedule?: {
     access: string;
@@ -86,11 +88,14 @@ export type DataRequest = DataRange & {
 };
 export type DataResource = {
   url: string;
+  /** Append two UTC dates to the fixed path. */
+  dateRangePath?: true;
   auth?: { header: string; env: string; prefix?: string };
 };
 export interface CollectorIO {
   read(request: {
     resource: string;
+    dateRange?: DataRange;
     query: Readonly<Record<string, string>>;
   }): AsyncIterable<Uint8Array>;
 }
@@ -107,6 +112,7 @@ export type DataReader = Readonly<{
   asOf: number;
   subject: string;
   rows: readonly DataObservation[];
+  coverage?: readonly (DataCoverageInterval & { availableAt: number })[];
 }>;
 export type DataFeature = Pick<
   AiFeatureDefinition,
@@ -150,6 +156,8 @@ export type DataSet = DataSource &
       }
     | {
         kind: 'news';
+        /** Read visible revisions, including withdrawals, and their checks. */
+        revisionHistory?: true;
         project(reader: DataReader, params: DataParams): NewsArchive;
       }
     | {
@@ -181,6 +189,11 @@ export type DataSlice = {
   values: DataParams;
   missing: Readonly<Record<string, string>>;
   revisionHash: string;
+  newsComparison?: {
+    baseline: NewsGateFeatures;
+    enriched: NewsGateFeatures;
+    conflicts: readonly string[];
+  };
 };
 export type ProviderContext = Readonly<Record<string, DataSlice>>;
 export type DataSnapshot = { scope: string; sequence: number; hash: string };

@@ -151,6 +151,8 @@ function validResource(resource: unknown) {
   } catch {
     return false;
   }
+  if (resource.dateRangePath !== undefined && resource.dateRangePath !== true)
+    return false;
   const auth = resource.auth;
   return (
     auth === undefined ||
@@ -207,6 +209,8 @@ export function validateDataProviderPlugin(
           ds.cursorPolicy === 'resume' ||
           ds.globalViewOf !== undefined
         : !version(ds.lookbackMs)) ||
+      (ds.revisionHistory !== undefined &&
+        (ds.kind !== 'news' || ds.revisionHistory !== true)) ||
       (ds.observeOnly !== undefined && typeof ds.observeOnly !== 'boolean') ||
       (ds.dailyGroup !== undefined &&
         (ds.kind !== 'features' ||

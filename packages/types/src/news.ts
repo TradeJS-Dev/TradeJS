@@ -55,6 +55,7 @@ export const NEWS_PROVIDERS = [
   'ecb',
   'boe',
   'bea',
+  'trading-economics',
   'x',
   'reddit',
   ...WORLD_NEWS_PROVIDERS,
@@ -71,6 +72,16 @@ export interface NewsPublication {
   stanceSymbol?: string;
   title?: string;
   category?: string;
+}
+
+/** Version 2 records a separate forecast on each calendar revision.
+ * A null value withdraws the previous forecast. Availability and proof
+ * belong to this immutable revision, including before publication. */
+export interface NewsRelease {
+  metric: string;
+  period: string;
+  unit: string;
+  forecast: number | null;
 }
 
 export interface NewsFact {
@@ -118,7 +129,9 @@ export interface NewsEvent {
     | 'Europe/London'
     | 'UTC';
   precision: 'minute' | 'day';
-  provenance: 'observed' | 'reconstructed';
+  provenance: 'observed' | 'reconstructed' | 'verified';
+  proof?: string;
+  release?: NewsRelease;
   facts?: NewsFact[];
   publication?: NewsPublication;
   world?: WorldNewsEvidence;
@@ -129,10 +142,12 @@ export interface NewsCoverage {
   start: number;
   end: number;
   provenance: NewsEvent['provenance'];
+  availableAt?: number;
+  proof?: string;
 }
 
 export interface NewsArchive {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   events: NewsEvent[];
   coverage: NewsCoverage[];
 }
@@ -161,5 +176,7 @@ export interface NewsContext {
   worldStories?: readonly WorldNewsStory[];
   worldCoverage?: readonly NewsProvider[];
   coverage: readonly NewsProvider[];
+  providerCoverage?: readonly NewsProvider[];
+  releaseConflicts?: readonly string[];
   features: NewsGateFeatures;
 }
