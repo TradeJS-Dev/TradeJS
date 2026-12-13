@@ -104,6 +104,9 @@ const resolveRunConnectorName = async ({
 };
 
 export type ReplayStrategyConfig = {
+  dataInputs?: readonly import('@tradejs/types').DataBinding[];
+  dataSnapshot?: import('@tradejs/types').DataSnapshot | null;
+  providerEvidence?: import('@tradejs/types').RuntimeSignalEvaluationRecord[];
   strategyName: string;
   strategyRevision: string;
   deploymentCompositionId: string;
@@ -176,6 +179,8 @@ export const loadDeploymentReplayStrategies = async ({
             strategyDependencyVersions,
             runtimePackageVersion,
             sourceStrategyConfig,
+            dataInputs,
+            dataSnapshot,
             selection,
           }) => ({
             strategyName,
@@ -186,6 +191,7 @@ export const loadDeploymentReplayStrategies = async ({
             strategyDependencyVersions,
             runtimePackageVersion,
             strategyConfig: sourceStrategyConfig,
+            ...(dataInputs ? { dataInputs, dataSnapshot } : {}),
             ...(selection ? { selection } : {}),
           }),
         )

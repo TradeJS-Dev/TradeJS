@@ -151,6 +151,14 @@ export const loadReplayRuntimeEvidenceMetadata = async (params: {
     startTime: artifact.startTime,
     endTime: artifact.endTime,
     deployment: artifact.deployment,
+    ...(artifact.deployment.schemaVersion === 3
+      ? {
+          providerEvidence: unwrapRows<RuntimeSignalEvaluationRecord>(
+            artifact.runtime.evaluations,
+            'evaluation',
+          ),
+        }
+      : {}),
     delistings: parseDelistings(artifact.root.delistings),
     decisionTraceTargets: unwrapRows<RuntimeTradeRecord>(
       artifact.runtime.trades,

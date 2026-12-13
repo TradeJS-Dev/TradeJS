@@ -18,6 +18,9 @@ import {
 } from '../marketData/windows';
 
 export type ReplayRuntimeStrategy = {
+  dataInputs?: RuntimeLineage['dataInputs'];
+  dataSnapshot?: import('@tradejs/types').DataSnapshot | null;
+  evidenceRuns?: Map<string, import('@tradejs/types').DataRun>;
   strategyName: string;
   strategyRevision: string;
   deploymentCompositionId: string;
@@ -115,6 +118,7 @@ export type HistoricalReplayPreparationAdapters =
       symbol(value: string): string;
     };
     buildLineage(params: {
+      dataInputs?: RuntimeLineage['dataInputs'];
       projectRoot: string;
       strategyName: string;
       strategyRevision: string;
@@ -487,7 +491,20 @@ export const prepareHistoricalReplay = async (
               strategyConfig: strategy.strategyConfig,
               interval,
             });
+            const dataRun =
+              strategy.evidenceRuns?.get(symbol) ??
+              (strategy.dataInputs
+                ? {
+                    inputs: strategy.dataInputs,
+                    snapshot: strategy.dataSnapshot,
+                  }
+                : undefined);
+            if (strategy.evidenceRuns && !strategy.evidenceRuns.has(symbol))
+              throw Error('Missing provider evidence for ' + symbol);
             const runtimeLineage = await adapters.buildLineage({
+              ...(strategy.dataInputs
+                ? { dataInputs: strategy.dataInputs }
+                : {}),
               projectRoot,
               strategyName: strategy.strategyName,
               strategyRevision: strategy.strategyRevision,
@@ -529,6 +546,7 @@ export const prepareHistoricalReplay = async (
                 runtimeConfigId: strategy.strategyRevision,
                 strategyRevision: strategy.strategyRevision,
                 runtimeLineage,
+                ...(dataRun ? { dataRun } : {}),
                 universe: preparedRun.universe,
                 accountId: preparedRun.accountId,
                 deploymentId: preparedRun.deploymentId,

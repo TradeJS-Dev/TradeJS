@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { makeEvidenceRuns } from '../lib/replay/providerEvidence';
+import { verifyProviderPackages } from '@tradejs/node/runtimeStrategies';
 import { randomUUID } from 'node:crypto';
 import args from 'args';
 import chalk from 'chalk';
@@ -515,7 +517,34 @@ export const runtimeParity = async () => {
           );
         }
 
+        const evidence = runtimeSignalEvaluations.filter(
+          (e) => e.strategy === target.strategy && e.symbol === target.symbol,
+        );
+        const bindings = evidence.find((e) => e.runtimeLineage?.dataInputs)
+          ?.runtimeLineage?.dataInputs;
+        if (
+          !bindings &&
+          [...runtimeTrades, ...runtimeSignals, ...evidence].some(
+            (r) =>
+              r.strategy === target.strategy &&
+              r.symbol === target.symbol &&
+              r.strategyRevision?.startsWith('sr2:'),
+          )
+        )
+          throw Error('Missing provider evidence');
+        if (bindings) await verifyProviderPackages(projectRoot, bindings);
+        const dataRun = bindings
+          ? (
+              await makeEvidenceRuns(
+                projectRoot,
+                target.strategy,
+                bindings,
+                evidence,
+              )
+            ).get(target.symbol)
+          : undefined;
         const result = await testing({
+          ...(dataRun ? { dataRun } : {}),
           userName: flags.user,
           symbol: target.symbol,
           options: {

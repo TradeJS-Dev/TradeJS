@@ -19,7 +19,11 @@ import {
   enrichSignalWithBinanceMarketContext,
   getStrategyCreator,
 } from '@tradejs/node/strategies';
-import { getRuntimeStrategyPackageMetadata } from '@tradejs/node/runtimeStrategies';
+import { makeEvidenceRuns } from './providerEvidence';
+import {
+  getRuntimeStrategyPackageMetadata,
+  verifyProviderPackages,
+} from '@tradejs/node/runtimeStrategies';
 import { Connector, ConnectorCreator, Interval } from '@tradejs/types';
 import {
   PreparedRunEnvironment,
@@ -136,6 +140,20 @@ const loadRuntimeStrategies = async (
         );
       }
 
+      const { dataInputs, dataSnapshot, providerEvidence } = runtimeStrategy;
+      if (strategyRevision.startsWith('sr2:') && !dataInputs?.length)
+        throw Error('Missing provider bindings');
+      if (dataInputs)
+        await verifyProviderPackages(replayProjectRoot, dataInputs);
+      const evidenceRuns =
+        dataInputs && providerEvidence
+          ? await makeEvidenceRuns(
+              replayProjectRoot,
+              strategyName,
+              dataInputs,
+              providerEvidence,
+            )
+          : undefined;
       const strategyResults = (await getData(
         redisKeys.strategyResults(replayUserName, strategyName),
         {},
@@ -150,6 +168,7 @@ const loadRuntimeStrategies = async (
         strategyDependencyVersions,
         runtimePackageVersion,
         strategyCreator,
+        ...(dataInputs ? { dataInputs, dataSnapshot, evidenceRuns } : {}),
         strategyConfig,
         strategyResults,
         ...(selection ? { selection } : {}),

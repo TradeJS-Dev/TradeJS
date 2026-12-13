@@ -363,6 +363,7 @@ export const replayBacktest = async () => {
             strategyDependencyVersions,
             runtimePackageVersion,
             strategyConfig,
+            dataInputs,
             selection,
           }) => ({
             strategyName,
@@ -374,6 +375,12 @@ export const replayBacktest = async () => {
             strategyDependencyVersions,
             runtimePackageVersion,
             strategyConfig,
+            ...(dataInputs
+              ? {
+                  dataInputs,
+                  providerEvidence: evidenceMetadata.providerEvidence ?? [],
+                }
+              : {}),
             ...(selection ? { selection } : {}),
           }),
         ),
@@ -431,6 +438,7 @@ export const replayBacktest = async () => {
       strategyConfig,
       strategyRevision: computeStrategyRevision({
         strategyName: strategy.strategyName,
+        dataInputs: strategy.dataInputs,
         strategyPackage: strategy.strategyPackage,
         strategyPackageVersion: strategy.strategyPackageVersion,
         strategyDependencyVersions: strategy.strategyDependencyVersions,
