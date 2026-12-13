@@ -65,7 +65,7 @@ export const applyCoreResearchRobustnessGuardrails = (params: {
             candidateAnalysis.folds.length) *
           100
         : 0;
-      if (positiveFoldPct < minimumPositiveFoldPct) {
+      if (positiveFoldPct + 1e-9 < minimumPositiveFoldPct) {
         comparison.selection.passed = false;
         comparison.selection.targetPassed = false;
         comparison.selection.warnings.push(

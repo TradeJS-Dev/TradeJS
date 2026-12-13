@@ -74,6 +74,11 @@ export type CoreResearchSpec = {
     minimumEvents: number;
     minimumBlocks: number;
     minimumCommonSetups?: number;
+    change?: {
+      kind: 'signal' | 'entry' | 'exit';
+      minimumSetups: number;
+      minimumBlocks: number;
+    };
   };
   selection: {
     minimumTrades: number;

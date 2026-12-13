@@ -316,7 +316,19 @@ export const validateCoreResearchSpec = (value: unknown): CoreResearchSpec => {
       spec.support && typeof spec.support === 'object',
       'support must be an object',
     );
+    const change = spec.support.change;
+    if (change !== undefined)
+      assert(
+        change && ['signal', 'entry', 'exit'].includes(change.kind),
+        'support.change.kind is invalid',
+      );
     for (const [key, value] of [
+      ...(change
+        ? [
+            ['change.minimumSetups', change.minimumSetups],
+            ['change.minimumBlocks', change.minimumBlocks],
+          ]
+        : []),
       ['minimumEvents', spec.support.minimumEvents],
       ['minimumBlocks', spec.support.minimumBlocks],
       ...(spec.support.minimumCommonSetups === undefined

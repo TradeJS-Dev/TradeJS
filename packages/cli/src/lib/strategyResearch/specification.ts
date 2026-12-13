@@ -40,7 +40,7 @@ export const createStrategyResearchSpec = (
     maxRows: 200_000,
     maxCombinations: 10_000,
     maxMinutes: 240,
-    parallel: 2,
+    parallel: 1,
     minimumFreeMemoryMb: 1024,
   },
   selection: {

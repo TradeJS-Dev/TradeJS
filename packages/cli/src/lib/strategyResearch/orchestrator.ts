@@ -1,3 +1,5 @@
+import { relatedHistory } from '../coreResearch/related';
+import { researchCatalog } from '../coreResearch/catalog';
 import fs from 'node:fs/promises';
 import { encodeResearchMetricSnapshot } from '@tradejs/infra/researchMetricSnapshot';
 import path from 'node:path';
@@ -216,32 +218,26 @@ export const runStrategyResearch = async (parameters: {
       });
     try {
       const inventory = await stage('01-preflight', async () => {
-        const prior: Array<{ id: string; exposed: boolean }> = [];
-        const root = path.dirname(directory);
-        for (const id of await fs.readdir(root)) {
-          if (id === spec.core.researchId || id.startsWith('.')) continue;
-          try {
-            const previous = await readJson<StrategyResearchSpec>(
-              path.join(root, id, 'spec.json'),
-            );
-            const previousState = await readJson<{ holdoutOpenedAt?: string }>(
-              path.join(root, id, 'state.json'),
-            );
-            const overlap =
-              previous.core.strategy === spec.core.strategy &&
-              previous.core.window.start < spec.core.window.end &&
-              previous.core.window.end >
-                (spec.testSince || spec.core.window.start);
-            if (overlap && previousState.holdoutOpenedAt)
-              prior.push({ id, exposed: true });
-          } catch (error) {
-            if (
-              (error as NodeJS.ErrnoException).code !== 'ENOENT' &&
-              !(error instanceof SyntaxError)
-            )
-              throw error;
-          }
+        const prior: Array<{ id: string; exposed: boolean; end?: number }> = [];
+        const filter = {
+          strategy: spec.core.strategy,
+          start: spec.testSince || spec.core.window.start,
+          end: spec.core.window.end,
+        };
+        const { exposures } = await relatedHistory(projectRoot, filter);
+        for (const study of exposures) {
+          if (study.kind === 'strategy' && study.id === spec.core.researchId)
+            continue;
+          prior.push({ id: study.id, exposed: true, end: study.end });
         }
+        const archive = await researchCatalog(
+          path.join(projectRoot, 'data/research/core'),
+          filter,
+        );
+        for (const study of archive.studies)
+          prior.push({ id: study.directory, exposed: true, end: study.end });
+        for (const issue of archive.issues)
+          prior.push({ id: issue.file, exposed: true });
         for (const id of spec.priorResearchIds)
           if (!prior.some((item) => item.id === id))
             prior.push({ id, exposed: true });
@@ -285,6 +281,10 @@ export const runStrategyResearch = async (parameters: {
         spec = { ...spec, testSince: partition.testSince };
       }
       await writeJsonAtomic(path.join(directory, 'resolved-spec.json'), spec);
+      const priorExposure = inventory.prior.some(
+        (item) =>
+          item.exposed && (item.end === undefined || item.end > spec.testSince),
+      );
       let gates: FrozenResearchGate[] = [];
       let primaryId: string | null = null;
       let frozenSelection: FrozenResearchSelection;
@@ -664,8 +664,7 @@ export const runStrategyResearch = async (parameters: {
           executedDatasets,
           frozenSelection.development,
           frozenSelection.compositions,
-          spec.history === 'retrospective' ||
-            inventory.prior.some((item) => item.exposed),
+          spec.history === 'retrospective' || priorExposure,
         ),
       );
       const conclusion = await stage(
@@ -675,9 +674,7 @@ export const runStrategyResearch = async (parameters: {
             (evaluation) => evaluation.id === primaryId,
           );
           const economicPass = primary?.passed && confirmation.passed;
-          const exposed =
-            spec.history === 'retrospective' ||
-            inventory.prior.some((item) => item.exposed);
+          const exposed = spec.history === 'retrospective' || priorExposure;
           const sparse = primary
             ? primary.testEvents < spec.selection.minimumEvents
             : Object.values(raw).every(

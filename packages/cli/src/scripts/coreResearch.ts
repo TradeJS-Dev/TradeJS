@@ -1,3 +1,5 @@
+import { relatedHistory } from '../lib/coreResearch/related';
+import { researchCatalog } from '../lib/coreResearch/catalog';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import chalk from 'chalk';
@@ -18,7 +20,15 @@ import {
   resolveResearchRoots,
 } from '../lib/researchRoots';
 
-type Command = 'init' | 'prepare' | 'analyze' | 'run' | 'verify' | 'index';
+type Command =
+  | 'init'
+  | 'prepare'
+  | 'analyze'
+  | 'run'
+  | 'verify'
+  | 'index'
+  | 'catalog'
+  | 'history';
 
 const valueAfter = (argv: string[], name: string) => {
   const index = argv.indexOf(name);
@@ -65,6 +75,8 @@ const printUsage = () => {
   yarn research:core analyze --spec <spec.json>
   yarn research:core run --spec <spec.json>
   yarn research:core verify --spec <spec.json>
+  yarn research:core catalog [--root <dir>] [--out <catalog.json>]
+  yarn research:core history --strategy <name> [--family <family>] [--start <ts>] [--end <ts>]
   yarn research:core index --root <data/research/core>
 
 The run command executes only variants with an explicit command[] in the preregistered spec. Variants with files[] are analyzed without starting a backtest.`);
@@ -77,10 +89,58 @@ export const main = async () => {
   const command = argv[0] as Command | undefined;
   if (
     !command ||
-    !['init', 'prepare', 'analyze', 'run', 'verify', 'index'].includes(command)
+    ![
+      'init',
+      'prepare',
+      'analyze',
+      'run',
+      'verify',
+      'index',
+      'catalog',
+      'history',
+    ].includes(command)
   ) {
     printUsage();
     if (command) process.exitCode = 1;
+    return;
+  }
+  if (command === 'catalog' || command === 'history') {
+    const root = path.resolve(
+      roots.projectRoot,
+      valueAfter(argv, '--root') ?? 'data/research/core',
+    );
+    const strategy = valueAfter(argv, '--strategy');
+    const filter = {
+      strategy:
+        command === 'history' ? required(strategy, '--strategy') : strategy,
+      family: valueAfter(argv, '--family'),
+      start: argv.includes('--start')
+        ? parseTimestamp(valueAfter(argv, '--start'), '--start')
+        : undefined,
+      end: argv.includes('--end')
+        ? parseTimestamp(valueAfter(argv, '--end'), '--end')
+        : undefined,
+    };
+    const result = {
+      ...(await researchCatalog(root, filter)),
+      ...(!argv.includes('--root')
+        ? await relatedHistory(roots.projectRoot, filter)
+        : {}),
+    };
+    if (argv.includes('--out')) {
+      const out = path.resolve(required(valueAfter(argv, '--out'), '--out'));
+      await fs.mkdir(path.dirname(out), { recursive: true });
+      await fs.writeFile(out, JSON.stringify(result, null, 2) + '\n', {
+        flag: 'wx',
+      });
+      console.log(
+        out,
+        result.studies.length,
+        'studies,',
+        result.issues.length,
+        'issues',
+      );
+    } else console.log(JSON.stringify(result, null, 2));
     return;
   }
   if (command === 'index') {

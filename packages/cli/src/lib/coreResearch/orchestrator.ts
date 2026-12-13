@@ -1,3 +1,4 @@
+import { familyTrialCount } from './catalog';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -13,7 +14,6 @@ import {
   canonicalJson,
   prepareCoreResearch,
   verifyPreparedSupport,
-  readCoreResearchLedger,
   sha256File,
   sha256Json,
   writeJsonAtomic,
@@ -232,13 +232,10 @@ const analyzeCoreResearchPrepared = async (
     .map((candidate) =>
       compareCoreResearchVariants({ spec: analysisSpec, control, candidate }),
     );
-  const familyHypotheses = (await readCoreResearchLedger(paths.ledgerPath))
-    .filter((record) => record.hypothesisFamily === spec.hypothesis.family)
-    .reduce(
-      (sum, record) =>
-        record.event === 'prepared' ? sum + record.hypothesesInRecord : sum,
-      0,
-    );
+  const familyHypotheses = await familyTrialCount(
+    paths.ledgerPath,
+    spec.hypothesis.family,
+  );
   applyHolmCorrection(
     comparisons.map((comparison) => comparison.bootstrap),
     Math.max(comparisons.length, familyHypotheses),
