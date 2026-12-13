@@ -27,6 +27,28 @@ describe('tradejsConfig utils', () => {
     loggerLogMock.mockReset();
   });
 
+  it('keeps normalized dataProviders and surfaces unsupported paths', async () => {
+    const cwd = createTempDir();
+    try {
+      fs.writeFileSync(
+        path.join(cwd, 'tradejs.config.ts'),
+        "export default { dataProviders:['plugin-one','plugin-one'],dataProviderScope:'fixture' }",
+      );
+      expect(await loadTradejsConfig(cwd)).toMatchObject({
+        dataProviders: ['plugin-one'],
+        dataProviderScope: 'fixture',
+      });
+      const bad = path.join(cwd, 'bad');
+      fs.mkdirSync(bad);
+      fs.writeFileSync(
+        path.join(bad, 'tradejs.config.ts'),
+        "export default {dataProviders:['./fixture']}",
+      );
+      await expect(loadTradejsConfig(bad)).rejects.toThrow('dataProviders');
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
   it('returns empty config when no config file exists', async () => {
     const cwd = createTempDir();
 

@@ -913,6 +913,8 @@ export interface Signal {
   deploymentId?: string;
   policyProfileId?: string;
   runtimeConfigId?: string;
+  providerFeatures?: readonly import('./aiFeatures').AiFeatureDefinition[];
+  dataDecision?: import('./dataProviders').DataDecision;
   strategyRevision?: string;
   runtimeLineage?: RuntimeLineage;
   direction: Direction;
@@ -965,6 +967,7 @@ export interface RuntimeSignalEvaluationRecord {
   deploymentId?: string;
   policyProfileId?: string;
   runtimeConfigId?: string;
+  dataDecision?: import('./dataProviders').DataDecision;
   strategyRevision?: string;
   runtimeLineage?: RuntimeLineage;
   symbol: string;
@@ -1033,7 +1036,8 @@ export interface RuntimeAiAnalysisSnapshot {
 export type SignalOrderStatus = 'completed' | 'failed' | 'skipped' | 'canceled';
 
 export interface RuntimeLineage {
-  schemaVersion: 3;
+  schemaVersion: 3 | 4;
+  dataInputs?: readonly import('./dataProviders').DataBinding[];
   strategyRevision: string;
   deploymentCompositionId: string;
   strategyPackageVersion: string;
@@ -1067,6 +1071,7 @@ export interface RuntimeTradeRecord {
   deploymentId?: string;
   policyProfileId?: string;
   runtimeConfigId?: string;
+  dataDecision?: import('./dataProviders').DataDecision;
   strategyRevision?: string;
   symbol: string;
   interval?: Interval;

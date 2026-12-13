@@ -868,6 +868,7 @@ export interface BaseContextGateFeatures {
 }
 
 export interface BaseStrategyContextSnapshot {
+  providers?: import('./dataProviders').ProviderContext;
   news?: import('./news').NewsContext;
   tickerProfile?: import('./tickerProfile').TickerProfileContext;
   candle: Candle;

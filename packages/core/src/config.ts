@@ -99,7 +99,12 @@ export interface TradejsConfigHooks {
   >;
 }
 
+import { normalizeProviderNames } from './providerConfig';
+export * from './providerConfig';
+
 export interface TradejsConfig {
+  dataProviders?: string[];
+  dataProviderScope?: string;
   strategies?: PluginModuleSpecifier[];
   indicators?: PluginModuleSpecifier[];
   connectors?: PluginModuleSpecifier[];
@@ -173,8 +178,16 @@ export const normalizeTradejsConfigHooks = (
 ): TradejsConfigHooks | undefined => mergeTradejsConfigHooks(hooks);
 
 export function defineConfig(...configs: TradejsConfig[]): TradejsConfig {
+  const dataProviders = Array.from(
+    new Set(configs.flatMap((c) => normalizeProviderNames(c.dataProviders))),
+  );
+  const dataProviderScope = configs.findLast(
+    (c) => c.dataProviderScope !== undefined,
+  )?.dataProviderScope;
   const runtime = configs.findLast((config) => config.runtime)?.runtime;
   return {
+    ...(dataProviders.length ? { dataProviders } : {}),
+    ...(dataProviderScope !== undefined ? { dataProviderScope } : {}),
     strategies: mergePluginSpecifiers(...configs.map((cfg) => cfg.strategies)),
     indicators: mergePluginSpecifiers(...configs.map((cfg) => cfg.indicators)),
     connectors: mergePluginSpecifiers(...configs.map((cfg) => cfg.connectors)),

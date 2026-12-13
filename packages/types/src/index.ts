@@ -36,3 +36,4 @@ export * from './referenceMarkets';
 
 export * from './portfolioStrategy';
 export * from './news';
+export * from './dataProviders';

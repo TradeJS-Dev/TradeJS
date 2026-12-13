@@ -233,6 +233,7 @@ export interface StrategyHookPolicyContext {
 }
 
 export interface StrategyHookBeforeEntryGateContext {
+  providers?: import('./dataProviders').ProviderContext;
   ctx: StrategyHookCtx;
   market: Required<Pick<StrategyHookMarketContext, 'candle' | 'btcCandle'>>;
   decision: EntryDecision;
@@ -278,6 +279,7 @@ export interface StrategyManifest {
   aiFeatures?: readonly import('./aiFeatures').AiFeatureDefinition[];
   name: string;
   contextRequirements?: {
+    dataProviders?: readonly import('./dataProviders').DataRequirement[];
     tickerProfiles?: { provider: string; universeId: string };
     /** Market context that must be available before strategy core evaluation. */
     core?: readonly StrategyMarketContextSource[];

@@ -1,0 +1,179 @@
+import type { AiFeatureDefinition, AiFeaturePrimitive } from './aiFeatures';
+import type { NewsArchive } from './news';
+
+export type DataParams = Readonly<Record<string, AiFeaturePrimitive>>;
+export type DataInput = {
+  dataset: string;
+  schemaVersion: number;
+  projectionVersion: number;
+  mode: 'observe' | 'optional' | 'required';
+  params: DataParams;
+};
+export type DataRequirement = Pick<
+  DataInput,
+  'dataset' | 'schemaVersion' | 'projectionVersion'
+> & {
+  fields: readonly string[];
+};
+export interface DataBinding extends DataInput {
+  packageName: string;
+  packageVersion: string;
+  dependencies: Record<string, string>;
+  mappingHash: string;
+  fields: readonly string[];
+}
+export type DataOrigin = 'observed' | 'verified' | 'reconstructed';
+export type DataTime =
+  | { kind: 'period'; start: number; end: number }
+  | {
+      kind: 'event';
+      scheduledAt: number | null;
+      state: 'scheduled' | 'published' | 'cancelled';
+    }
+  | { kind: 'tick'; eventAt: number; sequence: string };
+export type DataRecord = DataTime & {
+  subject: string;
+  key: string;
+  value: DataParams;
+  publishedAt: number | null;
+  /** Optional monotone version at source. Explicit conflicting versions fail the batch. */
+  sourceRevision?: number;
+  provenance: DataOrigin;
+  availableAt?: number;
+  proof?: string;
+};
+export type DataObservation = DataRecord & {
+  dataset: string;
+  schemaVersion: number;
+  revision: number;
+  availableAt: number;
+  observedAt: number;
+};
+export type DataRange = { from: number; to: number };
+export type DataCoverageInterval = DataRange & {
+  subject: string;
+  provenance: DataOrigin;
+  availableAt?: number;
+  proof?: string;
+};
+export type DataPage = {
+  rows: readonly DataRecord[];
+  coverage: readonly DataCoverageInterval[];
+  cursor: string | null;
+  complete: boolean;
+};
+export type DataRequest = DataRange & {
+  operation: 'sync' | 'backfill';
+  params: DataParams;
+  subjects: readonly string[];
+  cursor: string | null;
+  maxRequests: number;
+  signal: AbortSignal;
+};
+export type DataResource = {
+  url: string;
+  auth?: { header: string; env: string; prefix?: string };
+};
+export interface CollectorIO {
+  read(request: {
+    resource: string;
+    query: Readonly<Record<string, string>>;
+  }): AsyncIterable<Uint8Array>;
+}
+export type DataMapping = DataRange & {
+  symbol: string;
+  subject: string;
+  availableAt: number;
+};
+export type DataSubject =
+  | { kind: 'global' }
+  | { kind: 'symbol' }
+  | { kind: 'mapped'; mappings: readonly DataMapping[] };
+export type DataReader = Readonly<{
+  asOf: number;
+  subject: string;
+  rows: readonly DataObservation[];
+}>;
+export type DataFeature = Pick<
+  AiFeatureDefinition,
+  'unit' | 'scope' | 'description'
+> & { ai?: boolean };
+export type DataProjection = {
+  values: DataParams;
+  missing?: Readonly<Record<string, string>>;
+};
+export interface DataPartition extends DataRange {
+  sha256: string;
+  rows: number;
+}
+interface DataSource {
+  id: string;
+  schemaVersion: number;
+  projectionVersion: number;
+  subject: DataSubject;
+  lookbackMs: number;
+  lookaheadMs?: number;
+  maxAgeMs: number;
+  /** A committed cursor is reusable only for the next contiguous sync window. */
+  cursorPolicy?: 'resume' | 'restart';
+  resources: Readonly<Record<string, DataResource>>;
+  parseParams(raw: unknown): DataParams;
+  collect(request: DataRequest, io: CollectorIO): AsyncIterable<DataPage>;
+}
+export type DataSet = DataSource &
+  (
+    | {
+        kind: 'features';
+        fields: Readonly<Record<string, DataFeature>>;
+        project(reader: DataReader, params: DataParams): DataProjection;
+      }
+    | {
+        kind: 'news';
+        project(reader: DataReader, params: DataParams): NewsArchive;
+      }
+    | {
+        kind: 'execution';
+        project(
+          reader: DataReader,
+          params: DataParams,
+        ): readonly DataPartition[];
+      }
+  );
+export type DataProviderEntry = {
+  id: string;
+  apiVersion: 1;
+  datasets: readonly DataSet[];
+};
+export type DataProviderPlugin = {
+  dataProviderEntries: readonly DataProviderEntry[];
+};
+export type DataStatus =
+  | 'available'
+  | 'partial'
+  | 'stale'
+  | 'unavailable'
+  | 'unmapped';
+export type DataSlice = {
+  asOf: number;
+  status: DataStatus;
+  values: DataParams;
+  missing: Readonly<Record<string, string>>;
+  revisionHash: string;
+};
+export type ProviderContext = Readonly<Record<string, DataSlice>>;
+export type DataSnapshot = { scope: string; sequence: number; hash: string };
+export type DataDecision = {
+  asOf: number;
+  snapshot: DataSnapshot | null;
+  manifestHash: string;
+  inputs: ProviderContext;
+  previousHash?: string;
+};
+export interface DataRun {
+  inputs: readonly DataInput[];
+  snapshot?: DataSnapshot | null;
+  diagnostic?: boolean;
+  bindings?: readonly DataBinding[];
+  expected?: ReadonlyMap<number, DataDecision>;
+  onDecision?: (decision: DataDecision) => void;
+}

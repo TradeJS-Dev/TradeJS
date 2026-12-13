@@ -162,6 +162,7 @@ export interface BacktestHistoryStorage {
 }
 
 export interface StrategyCreatorParams {
+  dataRun?: import('./dataProviders').DataRun;
   userName: string;
   connectorName: string;
   symbol: string;
@@ -228,6 +229,7 @@ export interface BacktestRunConfig {
 }
 
 export interface Test extends BacktestRunConfig {
+  dataRun?: import('./dataProviders').DataRun;
   executionCosts?: BacktestExecutionCosts;
   executionCostsCacheOnly?: boolean;
   userName: string;
@@ -358,6 +360,15 @@ export interface TestingBoxResult {
   inlineOrderLog?: OrderLogData;
   inlinePositionLog?: PositionLogData;
   inlineReplaySignalEvaluations?: RuntimeSignalEvaluationRecord[];
+  dataSummary?: {
+    decisions: number;
+    hash: string;
+    statuses: Record<
+      string,
+      Partial<Record<import('./dataProviders').DataStatus, number>>
+    >;
+    last: import('./dataProviders').DataDecision;
+  };
   researchTraceSummary?: {
     events: Record<string, number>;
     skipCounts: Record<string, number>;

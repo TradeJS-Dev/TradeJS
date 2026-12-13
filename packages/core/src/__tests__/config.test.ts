@@ -1,5 +1,26 @@
 import { defineConfig, normalizeTradejsConfigHooks } from '../config';
 
+it('merges exact provider packages independently of connector providers', () => {
+  expect(
+    defineConfig(
+      { dataProviders: ['@tradejs/plugin-demo'] },
+      { dataProviders: ['plugin-markets', '@tradejs/plugin-demo'] },
+    ).dataProviders,
+  ).toEqual(['@tradejs/plugin-demo', 'plugin-markets']);
+  expect(defineConfig({})).not.toHaveProperty('dataProviders');
+  for (const name of [
+    './plugin-demo',
+    '../bad',
+    '@tradejs/plugin-demo/index',
+    'https://invalid',
+    'plugin-demo@latest',
+    ' plugin-demo',
+  ])
+    expect(() => defineConfig({ dataProviders: [name] })).toThrow(
+      'dataProviders',
+    );
+});
+
 describe('defineConfig hooks', () => {
   it('merges project hooks without dropping earlier presets', () => {
     const beforeSignalsPreset = jest.fn(async () => {});

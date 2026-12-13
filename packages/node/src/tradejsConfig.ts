@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import {
   normalizeTradejsConfigHooks,
+  normalizeProviderNames,
   type TradejsConfigHooks,
 } from '@tradejs/core/config';
 import { logger } from '@tradejs/infra/logger';
@@ -12,6 +13,8 @@ import type {
 } from '@tradejs/types';
 
 export interface TradejsProjectConfig {
+  dataProviders?: string[];
+  dataProviderScope?: string;
   strategies?: string[];
   indicators?: string[];
   connectors?: string[];
@@ -58,6 +61,14 @@ const normalizeConfig = (rawConfig: unknown): TradejsProjectConfig => {
   }
 
   const config = rawConfig as Record<string, unknown>;
+  const dataProviders = normalizeProviderNames(config.dataProviders);
+  const dataProviderScope = config.dataProviderScope;
+  if (
+    dataProviderScope !== undefined &&
+    (typeof dataProviderScope !== 'string' ||
+      !/^[\w.-]{1,100}$/.test(dataProviderScope))
+  )
+    throw new Error('Invalid dataProviders scope');
   const strategies = Array.isArray(config.strategies)
     ? config.strategies
         .map((value) => String(value || '').trim())
@@ -94,6 +105,8 @@ const normalizeConfig = (rawConfig: unknown): TradejsProjectConfig => {
     strategies,
     indicators,
     connectors,
+    ...(dataProviders.length ? { dataProviders } : {}),
+    ...(dataProviderScope !== undefined ? { dataProviderScope } : {}),
     ...(hooks ? { hooks } : {}),
     ...(runtime ? { runtime } : {}),
     ...(launchReports ? { launchReports } : {}),
@@ -451,6 +464,8 @@ export const loadTradejsConfig = async (
 
     return config;
   } catch (error) {
+    if (error instanceof Error && error.message.includes('dataProviders'))
+      throw error;
     logger.log(
       'warn',
       'Failed to load TradeJS config from %s: %s',
