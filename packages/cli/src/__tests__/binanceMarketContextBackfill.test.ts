@@ -2,10 +2,73 @@ import {
   buildBreadthBackfillChunks,
   buildTradeFlowBackfillChunks,
   filterMissingBreadthBackfillChunks,
+  loadBreadthCandles,
   resolveBinanceMarketContextBackfillWindow,
   shouldBackfillBinanceMarketContextForReplay,
   shouldBackfillBinanceMarketContextForSignals,
 } from '../lib/binanceMarketContextBackfill';
+
+describe('loadBreadthCandles', () => {
+  it('limits requests and restores the basket order even when the first request finishes last', async () => {
+    const symbols = ['SOL', 'ETH', 'BNB', 'XRP', 'ADA', 'LINK'];
+    const started: string[] = [];
+    const finished: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const result = await loadBreadthCandles(symbols, async (symbol) => {
+      started.push(symbol);
+      peak = Math.max(peak, ++active);
+      await (symbol === 'SOL' ? gate : Promise.resolve());
+      if (symbol === 'LINK') releaseFirst();
+      finished.push(symbol);
+      active -= 1;
+      return symbol === 'ADA'
+        ? []
+        : [
+            {
+              dt: symbol,
+              timestamp: 0,
+              open: 1,
+              high: 1,
+              low: 1,
+              close: 1,
+              volume: 1,
+              turnover: 1,
+            },
+          ];
+    });
+    expect(peak).toBe(4);
+    expect(started).toEqual(symbols);
+    expect(finished.at(-1)).toBe('SOL');
+    expect(Object.keys(result)).toEqual(symbols);
+    expect(Object.values(result).map((rows) => rows[0]?.dt)).toEqual([
+      'SOL',
+      'ETH',
+      'BNB',
+      'XRP',
+      undefined,
+      'LINK',
+    ]);
+  });
+
+  it('drains in-flight requests and rejects without scheduling another ticker', async () => {
+    const failure = new Error('Binance unavailable');
+    const completed: string[] = [];
+    await expect(
+      loadBreadthCandles(['A', 'B', 'C', 'D', 'E'], async (symbol) => {
+        if (symbol === 'A') throw failure;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        completed.push(symbol);
+        return [];
+      }),
+    ).rejects.toBe(failure);
+    expect(completed).toEqual(['B', 'C', 'D']);
+  });
+});
 
 describe('resolveBinanceMarketContextBackfillWindow', () => {
   it('uses explicit preload start for both trade flow and breadth windows', () => {

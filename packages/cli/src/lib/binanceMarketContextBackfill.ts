@@ -1,6 +1,7 @@
 import ProgressBar from 'progress';
 import chalk from 'chalk';
 import { ConnectorNames } from '@tradejs/connectors';
+import { runWithConcurrency } from '@tradejs/core/async';
 import { getConnectorCreatorByName } from '@tradejs/node/connectors';
 import { getBinanceBreadthUniverses } from '@tradejs/node/strategies';
 import {
@@ -44,6 +45,7 @@ type BinanceMarketBackfillResult = {
 };
 
 const DAY_MS = 86_400_000;
+const BREADTH_CONCURRENCY = 4;
 
 const sleep = (ms: number) =>
   ms > 0
@@ -267,6 +269,26 @@ const fetchAggTradesForWindow = async ({
   }
 
   return rows;
+};
+
+export const loadBreadthCandles = async (
+  symbols: string[],
+  load: (symbol: string) => Promise<KlineChartData>,
+) => {
+  const candles: KlineChartData[] = [];
+  let failure: { cause: unknown } | undefined;
+  await runWithConcurrency(symbols, BREADTH_CONCURRENCY, async (symbol, i) => {
+    // Let pending requests finish before failing the chunk.
+    if (failure) return;
+    try {
+      candles[i] = await load(symbol);
+    } catch (cause) {
+      failure ??= { cause };
+    }
+  });
+  if (failure) throw failure.cause;
+  // Breadth reductions depend on the original floating-point summation order.
+  return Object.fromEntries(symbols.map((symbol, i) => [symbol, candles[i]]));
 };
 
 const getBinanceConnector = async ({
@@ -590,25 +612,26 @@ const backfillBinanceMarketContext = async (
       const originalChunkIndex = chunks.findIndex(
         (item) => item.startMs === chunk.startMs && item.endMs === chunk.endMs,
       );
-      const candlesBySymbol: Record<string, KlineChartData> = {};
-
-      for (const symbol of breadthSymbols) {
-        const candles = await connector.kline({
-          symbol,
-          interval: connectorInterval as Interval,
-          start: chunk.fetchStartMs,
-          end: chunk.endMs,
-          silent: true,
-        });
-        candlesBySymbol[symbol] = candles;
-        candlesRead += candles.length;
-        bar.tick(1, {
-          candles: candlesRead,
-          skip: skippedBreadthChunks,
-          chunk: `${originalChunkIndex + 1}/${chunks.length}`,
-          symbol,
-        });
-      }
+      const candlesBySymbol = await loadBreadthCandles(
+        breadthSymbols,
+        async (symbol) => {
+          const candles = await connector.kline({
+            symbol,
+            interval: connectorInterval as Interval,
+            start: chunk.fetchStartMs,
+            end: chunk.endMs,
+            silent: true,
+          });
+          candlesRead += candles.length;
+          bar.tick(1, {
+            candles: candlesRead,
+            skip: skippedBreadthChunks,
+            chunk: `${originalChunkIndex + 1}/${chunks.length}`,
+            symbol,
+          });
+          return candles;
+        },
+      );
       const btcCandles = await connector.kline({
         symbol: 'BTCUSDT',
         interval: connectorInterval as Interval,
