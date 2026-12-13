@@ -16,7 +16,7 @@ import type {
   DataCoverageInterval,
 } from '@tradejs/types';
 import { loadDataProviders, providerScope } from './catalog';
-import { providerGaps } from './selection';
+import { providerGaps, utcDayMs } from './selection';
 
 type Query = DataRange & {
   projectRoot: string;
@@ -26,7 +26,8 @@ type Query = DataRange & {
 const time = (x: number) => Number.isSafeInteger(x) && x >= 0;
 const range = (r: DataRange) => time(r.from) && time(r.to) && r.from < r.to;
 async function partition(q: Query) {
-  const ds = (await loadDataProviders(q.projectRoot)).get(q.dataset)?.dataset;
+  const catalog = await loadDataProviders(q.projectRoot);
+  const ds = catalog.get(q.dataset)?.dataset;
   if (
     !ds ||
     !range(q) ||
@@ -40,12 +41,13 @@ async function partition(q: Query) {
     (q.subjects.length !== 1 || q.subjects[0] !== 'global')
   )
     throw Error('Expected global subject');
+  const source = ds.globalViewOf ? catalog.get(ds.globalViewOf)!.dataset : ds;
   const key = {
     scope: await providerScope(q.projectRoot),
-    dataset: ds.id,
+    dataset: source.id,
     schemaVersion: ds.schemaVersion,
   };
-  return { ds, key };
+  return { ds: source, key };
 }
 function validOrigin(row: DataRecord | DataCoverageInterval) {
   return (
@@ -124,10 +126,15 @@ export async function collectProvider(
           to: q.to,
         }
       : undefined;
+  const closed = Math.floor(Math.min(Date.now(), q.to) / utcDayMs) * utcDayMs;
+  const from =
+    ds.dailyGroup && q.operation === 'sync'
+      ? Math.max(0, Math.min(q.from, closed - ds.lookbackMs))
+      : q.from;
   const request = {
     params,
     subjects: q.subjects,
-    from: q.from,
+    from,
     to: q.to,
     cursor: checkpoint
       ? await confirmedProviderCursor(base, checkpoint.stream, q.from)
@@ -151,10 +158,27 @@ export async function collectProvider(
       !Array.isArray(p.rows) ||
       !Array.isArray(p.coverage) ||
       p.rows.some((r) => !validRow(r) || !q.subjects.includes(r.subject)) ||
+      (p.rechecks !== undefined &&
+        (q.operation !== 'sync' ||
+          !Array.isArray(p.rechecks) ||
+          p.rechecks.some(
+            (r) =>
+              !validRow(r) ||
+              !q.subjects.includes(r.subject) ||
+              r.kind !== 'period' ||
+              (r.start >= from && r.end <= q.to) ||
+              r.end > Date.now() ||
+              r.provenance !== 'observed',
+          ))) ||
+      (p.diagnostics !== undefined &&
+        (!Array.isArray(p.diagnostics) ||
+          p.diagnostics.some(
+            (r) => !validRow(r) || !q.subjects.includes(r.subject),
+          ))) ||
       p.coverage.some(
         (c) =>
           !range(c) ||
-          c.from < q.from ||
+          c.from < from ||
           c.to > q.to ||
           !validOrigin(c) ||
           !q.subjects.includes(c.subject),
@@ -182,7 +206,7 @@ export async function collectProvider(
     ...transport.usage(),
     sizeBytes: size,
     subjects: q.subjects.length,
-    from: q.from,
+    from,
     to: q.to,
   };
 }

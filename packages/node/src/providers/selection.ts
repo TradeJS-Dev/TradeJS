@@ -16,6 +16,30 @@ export function providerGaps(
   return gaps;
 }
 
+export const utcDayMs = 86400000;
+
+export function coversSubjectWindow(
+  rule: DataSubject,
+  symbol: string,
+  subject: string,
+  from: number,
+  to: number,
+  asOf: number,
+) {
+  if (rule.kind !== 'mapped') return true;
+  const mappings = rule.mappings.filter(
+    (m) =>
+      m.symbol === symbol &&
+      m.availableAt <= asOf &&
+      m.from < to &&
+      m.to > from,
+  );
+  return (
+    mappings.every((m) => m.subject === subject) &&
+    !providerGaps(mappings, from, to).length
+  );
+}
+
 export function subjectAt(rule: DataSubject, symbol: string, t: number) {
   if (rule.kind === 'global') return 'global';
   if (rule.kind === 'symbol') return symbol;
@@ -57,7 +81,7 @@ export function selectProviderRows(
   return [...latest.values()]
     .filter((r) => {
       const time = timestamp(r);
-      if (r.kind === 'period') return time > from && time <= t;
+      if (r.kind === 'period') return time > from && time <= t && time <= to;
       if (r.kind === 'tick') return time >= from && time <= t;
       return (
         r.state !== 'cancelled' &&

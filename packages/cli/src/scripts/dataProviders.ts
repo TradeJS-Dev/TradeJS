@@ -52,6 +52,7 @@ export async function runDataCommand(
     });
     const report = await providerCoverage({
       ...query,
+      from: stats.from,
       snapshot: stats.snapshot,
     });
     console.log(JSON.stringify({ ...stats, coverage: report.subjects }));

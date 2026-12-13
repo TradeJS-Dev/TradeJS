@@ -70,6 +70,34 @@ function project(amount = 0) {
   );
   return root;
 }
+const day = 86400000;
+function dailyProject() {
+  const root = project();
+  fs.writeFileSync(
+    path.join(root, 'node_modules', 'plugin-demo', 'index.js'),
+    `
+    const base={
+      kind:'features',dailyGroup:'flow',lookbackMs:8*86400000,maxAgeMs:2*86400000,
+      observeOnly:true,schemaVersion:1,projectionVersion:1,
+      subject:{kind:'mapped',mappings:[
+        {symbol:'SOLUSDT',subject:'chain',from:0,to:50*86400000,availableAt:0},
+        {symbol:'MOVEDUSDT',subject:'other',from:0,to:14*86400000,availableAt:0},
+        {symbol:'MOVEDUSDT',subject:'chain',from:14*86400000,to:50*86400000,availableAt:0}
+      ]},
+      resources:{},fields:{usd:{unit:'USD',scope:'target',description:'Balance'}},
+      parseParams:p=>p,
+      async *collect(q) {yield {cursor:null,complete:true,rows:[],coverage:[{from:q.from,to:q.to,subject:q.subjects[0],provenance:'observed'}]}},
+      project({rows}) {return {values:{usd:rows.at(-1).value.usd}}}
+    }
+    module.exports.dataProviderEntries=[{id:'demo',apiVersion:1,datasets:[
+      {...base,id:'demo.flow'},{...base,id:'demo.volume'},
+      {...base,id:'demo.live',observeOnly:false},
+      {...base,id:'demo.world',subject:{kind:'global'},globalViewOf:'demo.flow'}
+    ]}]
+  `,
+  );
+  return root;
+}
 const originalFetch = global.fetch;
 beforeEach(() => {
   global.fetch = jest.fn().mockRejectedValue(Error('Offline test'));
@@ -276,6 +304,180 @@ it('applies shift and cancellation after the last visible revision, excludes amb
     { from: 2, to: 3 },
     { from: 5, to: 6 },
   ]);
+});
+const dailyInputs = ['demo.flow', 'demo.volume', 'demo.world'].map(
+  (dataset) => ({
+    ...input,
+    dataset,
+    mode: 'observe' as const,
+  }),
+);
+function dailyArchive(end: number, gap?: number): db.ProviderArchive {
+  const rows = Array.from({ length: 10 }, (_, i) => end - i)
+    .filter((d) => d !== gap)
+    .map((d) => ({
+      ...row(d * day, 1, d),
+      kind: 'period' as const,
+      key: String(d),
+      start: (d - 1) * day,
+      end: d * day,
+      publishedAt: d * day,
+    }));
+  return {
+    rows,
+    coverage: [{ ...coverage, from: (end - 10) * day, to: end * day }],
+  };
+}
+it('pins the latest common closed day, reuses the source for global and keeps observe invisible', async () => {
+  const root = dailyProject(),
+    snap = await snapshot(root);
+  const read = jest
+    .spyOn(db, 'readProviderArchive')
+    .mockImplementation(async (q) =>
+      dailyArchive(q.dataset === 'demo.volume' ? 19 : 20),
+    );
+  const run = { inputs: dailyInputs, snapshot: snap };
+  const plan = await createDataPlan(root, 'SOLUSDT', undefined, run);
+  const t = 20 * day + 123;
+  const frame = await resolveDataFrame(plan, t);
+  for (const s of Object.values(frame.decision.inputs))
+    expect(s).toMatchObject({
+      status: 'available',
+      periodEnd: 19 * day,
+      values: { usd: 19 },
+    });
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ dataset: 'demo.flow', subject: 'global' }),
+  );
+  expect(frame.providers).toEqual({});
+  expect(frame.signalDecision.inputs).toEqual({});
+  expect(frame.features).toEqual([]);
+  expect(frame.blocked).toBeUndefined();
+  expect(
+    (await resolveDataFrame(plan, 21 * day)).decision.inputs['demo.flow']
+      .status,
+  ).toBe('available');
+  expect(
+    (await resolveDataFrame(plan, 21 * day + 1)).decision.inputs['demo.flow']
+      .status,
+  ).toBe('stale');
+  const unknown = await createDataPlan(root, 'UNKUSDT', undefined, run);
+  const values = (await resolveDataFrame(unknown, t)).decision.inputs;
+  expect(values['demo.flow'].status).toBe('unmapped');
+  expect(values['demo.world'].values).toEqual({ usd: 20 });
+  const moved = await createDataPlan(root, 'MOVEDUSDT', undefined, run);
+  expect(
+    (await resolveDataFrame(moved, t)).decision.inputs['demo.flow'],
+  ).toMatchObject({ status: 'partial', values: { usd: null } });
+  expect(() =>
+    resolveDataInputs(
+      new Map(plan.resolved.map((item) => [item.input.dataset, item])),
+      [input],
+      manifest,
+    ),
+  ).toThrow('observe');
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+it('never changes the date of an active feature when adding an observed series', async () => {
+  const root = dailyProject();
+  jest
+    .spyOn(db, 'readProviderArchive')
+    .mockImplementation(async (q) =>
+      dailyArchive(q.dataset === 'demo.volume' ? 19 : 20),
+    );
+  const live = { ...input, dataset: 'demo.live' };
+  const plan = await createDataPlan(
+    root,
+    'SOLUSDT',
+    {
+      ...manifest,
+      contextRequirements: { dataProviders: [{ ...live, fields: ['usd'] }] },
+    },
+    {
+      inputs: [live, dailyInputs[1]],
+      snapshot: await snapshot(root),
+    },
+  );
+  const result = await resolveDataFrame(plan, 20 * day);
+  expect(result.providers['demo.live'].periodEnd).toBe(20 * day);
+  expect(result.decision.inputs['demo.volume'].periodEnd).toBe(19 * day);
+  expect(result.signalDecision.inputs['demo.volume']).toBeUndefined();
+});
+it('validates daily windows and global views before collection', async () => {
+  const catalog = await loadDataProviders(dailyProject());
+  const source = catalog.get('demo.flow')!.dataset;
+  const view = catalog.get('demo.world')!.dataset;
+  for (const dataset of [
+    { ...source, lookbackMs: day + 1 },
+    { ...source, lookaheadMs: day },
+    { ...source, cursorPolicy: 'resume' },
+    { ...source, observeOnly: 'yes' },
+    { ...view, globalViewOf: 'other.flow' },
+    { ...view, schemaVersion: 2 },
+  ]) {
+    const datasets = dataset.id === source.id ? [dataset] : [source, dataset];
+    expect(() =>
+      validateDataProviderPlugin({
+        dataProviderEntries: [{ id: 'demo', apiVersion: 1, datasets }],
+      }),
+    ).toThrow('dataset');
+  }
+});
+it('does not bridge a missing day or borrow a future revision to align daily series', async () => {
+  const root = dailyProject();
+  const read = jest
+    .spyOn(db, 'readProviderArchive')
+    .mockImplementation(async (q) => {
+      const archive = dailyArchive(
+        20,
+        q.dataset === 'demo.volume' ? 16 : undefined,
+      );
+      if (q.dataset === 'demo.volume')
+        archive.rows[0].availableAt = 20 * day + 100;
+      return archive;
+    });
+  const plan = await createDataPlan(root, 'SOLUSDT', undefined, {
+    inputs: dailyInputs,
+    snapshot: await snapshot(root),
+  });
+  const first = (await resolveDataFrame(plan, 20 * day)).decision.inputs;
+  expect(first['demo.volume']).toMatchObject({
+    status: 'partial',
+    values: { usd: null },
+  });
+  expect(first['demo.flow'].periodEnd).toBe(19 * day);
+  expect(
+    (await resolveDataFrame(plan, 20 * day + 100)).decision.inputs['demo.flow']
+      .periodEnd,
+  ).toBe(20 * day);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+it('resyncs a full daily window and stores the global view under the source identity', async () => {
+  const root = dailyProject(),
+    snap = await snapshot(root);
+  jest.spyOn(db, 'ensureDataProviderSchema').mockResolvedValue();
+  jest.spyOn(db, 'pinProviderSnapshot').mockResolvedValue(snap);
+  const publish = jest
+    .spyOn(db, 'publishProviderPages')
+    .mockResolvedValue({ snapshot: snap, updates: 0, repeats: 0 });
+  const q = {
+    projectRoot: root,
+    dataset: 'demo.world',
+    subjects: ['global'],
+    from: 19 * day,
+    to: 20 * day + 123,
+    maxRequests: 1,
+  };
+  expect((await collectProvider({ ...q, operation: 'sync' })).from).toBe(
+    12 * day,
+  );
+  expect(publish.mock.calls[0][0].dataset).toBe('demo.flow');
+  expect((await collectProvider({ ...q, operation: 'backfill' })).from).toBe(
+    19 * day,
+  );
+  await expect(
+    collectProvider({ ...q, operation: 'sync', subjects: ['chain'] }),
+  ).rejects.toThrow('global');
 });
 it('publishes only complete windows and reads coverage without network calls', async () => {
   const root = project(),

@@ -16,7 +16,13 @@ import type {
   NewsArchive,
 } from '@tradejs/types';
 import { loadDataProviders, providerScope, resolveDataInputs } from './catalog';
-import { providerGaps, selectProviderRows, subjectAt } from './selection';
+import {
+  coversSubjectWindow,
+  providerGaps,
+  selectProviderRows,
+  subjectAt,
+  utcDayMs,
+} from './selection';
 
 type Resolved = ReturnType<typeof resolveDataInputs>[number];
 export async function prepareDataSnapshot(
@@ -81,13 +87,12 @@ function readWindow(
   t: number,
 ) {
   const { dataset: ds, input, mappingHash } = entry;
-  const day = 86400000;
-  const start = Math.floor(t / day) * day;
-  const from = start - ds.lookbackMs,
-    to = start + day + (ds.lookaheadMs ?? 0);
+  const start = Math.floor(t / utcDayMs) * utcDayMs;
+  const from = start - ds.lookbackMs - (ds.dailyGroup ? ds.maxAgeMs : 0),
+    to = start + utcDayMs + (ds.lookaheadMs ?? 0);
   const query = {
     scope: snapshot.scope,
-    dataset: ds.id,
+    dataset: ds.globalViewOf ?? ds.id,
     schemaVersion: ds.schemaVersion,
     subject,
     from,
@@ -114,16 +119,73 @@ function freeze<T>(value: T): T {
   }
   return value;
 }
+interface DecisionWindow {
+  entry: Resolved;
+  subject?: string;
+  archive?: ProviderArchive;
+  group?: { ends: Set<number> };
+}
+
+async function decisionWindows(plan: Plan, t: number) {
+  const groups = new Map<string, { ends: Set<number> }>();
+  const result: DecisionWindow[] = [];
+  for (const entry of plan.resolved) {
+    const ds = entry.dataset;
+    const subject = subjectAt(ds.subject, plan.symbol, t);
+    const window: DecisionWindow = { entry, subject };
+    result.push(window);
+    if (!subject || !plan.snapshot) continue;
+    window.archive = await readWindow(plan.snapshot, entry, subject, t).catch(
+      () => undefined,
+    );
+    if (!ds.dailyGroup) continue;
+    // Observations must never shift the date seen by a strategy.
+    const key = [
+      entry.packageName,
+      ds.dailyGroup,
+      entry.input.mode === 'observe',
+    ].join(':');
+    const rows = selectProviderRows(
+      window.archive?.rows ?? [],
+      t,
+      t - ds.lookbackMs - ds.maxAgeMs,
+      t,
+      plan.run.diagnostic === true,
+    );
+    const ends = new Set(
+      rows.flatMap((r) =>
+        r.kind === 'period' &&
+        r.end % utcDayMs === 0 &&
+        r.end - r.start === utcDayMs
+          ? [r.end]
+          : [],
+      ),
+    );
+    const group = groups.get(key);
+    if (group) {
+      for (const end of group.ends) if (!ends.has(end)) group.ends.delete(end);
+      window.group = group;
+    } else {
+      window.group = { ends };
+      groups.set(key, window.group);
+    }
+  }
+  return result;
+}
+
 async function project(
   plan: Plan,
-  entry: Resolved,
+  { entry, subject, archive, group }: DecisionWindow,
   t: number,
 ): Promise<{ slice: DataSlice; news?: NewsArchive }> {
   const { dataset: ds, input, fields, mappingHash } = entry;
-  const subject = subjectAt(ds.subject, plan.symbol, t);
+  const periodEnd = group?.ends.size ? Math.max(...group.ends) : undefined;
   const base = {
     asOf: t,
-    values: {},
+    ...(periodEnd === undefined ? {} : { periodEnd }),
+    values: ds.dailyGroup
+      ? Object.fromEntries(fields.map((k) => [k, null]))
+      : {},
     revisionHash: providerHash({ input, subject, mappingHash, t }),
   };
   const absent = (status: DataStatus, revisionHash = base.revisionHash) => ({
@@ -135,11 +197,10 @@ async function project(
     },
   });
   if (!subject) return absent('unmapped');
-  if (!plan.snapshot) return absent('unavailable');
+  if (!archive) return absent('unavailable');
   try {
-    const archive = await readWindow(plan.snapshot, entry, subject, t);
-    const from = t - ds.lookbackMs,
-      to = t + (ds.lookaheadMs ?? 0);
+    const from = (periodEnd ?? t) - ds.lookbackMs,
+      to = periodEnd ?? t + (ds.lookaheadMs ?? 0);
     const diagnostic = plan.run.diagnostic === true;
     const coverage = archive.coverage.filter(
       (c) =>
@@ -158,7 +219,21 @@ async function project(
     });
     if (!coverage.length) return absent('unavailable', revisionHash);
     const last = coverage.reduce((end, c) => Math.max(c.to, end), 0);
-    if (last < t - ds.maxAgeMs) return absent('stale', revisionHash);
+    if ((periodEnd ?? last) < t - ds.maxAgeMs)
+      return absent('stale', revisionHash);
+    if (
+      ds.dailyGroup &&
+      (periodEnd === undefined ||
+        !coversSubjectWindow(ds.subject, plan.symbol, subject, from, to, t) ||
+        rows.length !== ds.lookbackMs / utcDayMs ||
+        rows.some(
+          (r, i) =>
+            r.kind !== 'period' ||
+            r.start !== from + i * utcDayMs ||
+            r.end !== r.start + utcDayMs,
+        ))
+    )
+      return absent('partial', revisionHash);
     if (providerGaps(coverage, from, to).length)
       return absent('partial', revisionHash);
     const reader = freeze({ asOf: t, subject, rows });
@@ -228,13 +303,13 @@ export async function resolveDataFrame(
     providers: Record<string, DataSlice> = {};
   const news: NewsArchive[] = [];
   let blocked: string | undefined;
-  for (const entry of plan.resolved) {
-    const { input } = entry;
-    const result = await project(plan, entry, t);
+  for (const window of await decisionWindows(plan, t)) {
+    const { input } = window.entry;
+    const result = await project(plan, window, t);
     inputs[input.dataset] = result.slice;
     if (input.mode === 'observe') continue;
     if (result.news) news.push(result.news);
-    if (entry.dataset.kind === 'features')
+    if (window.entry.dataset.kind === 'features')
       providers[input.dataset] = result.slice;
     if (input.mode === 'required' && result.slice.status !== 'available')
       blocked ??= 'DATA_PROVIDER_UNAVAILABLE:' + input.dataset;
