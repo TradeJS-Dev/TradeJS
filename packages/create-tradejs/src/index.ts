@@ -219,6 +219,9 @@ export const buildProjectFiles = (
         scripts: {
           dev: 'tradejs-app dev',
           backtest: 'tradejs backtest',
+          'data:coverage': 'tradejs data:coverage',
+          'data:sync': 'tradejs data:sync',
+          'data:backfill': 'tradejs data:backfill',
           'research:core': 'tradejs research:core',
           'research:signal': 'tradejs research:signal',
           'research:strategy': 'tradejs research:strategy',

@@ -17,6 +17,15 @@ const scriptLoaders: Record<string, ScriptLoader> = {
   'news:sync': () => import('./scripts/newsSync'),
   'news:world:sync': () => import('./scripts/newsWorldSync'),
   'news:import': () => import('./scripts/newsImport'),
+  ...Object.fromEntries(
+    (['sync', 'backfill', 'coverage'] as const).map((command) => [
+      'data:' + command,
+      async () => ({
+        main: async () =>
+          (await import('./scripts/dataProviders')).runDataCommand(command),
+      }),
+    ]),
+  ),
   'ai-export': () => import('./scripts/aiExport'),
   'ai-pocket-search': () => import('./scripts/aiPocketSearch'),
   'ai-train': () => import('./scripts/aiTrain'),
@@ -112,6 +121,18 @@ const main = async () => {
     process.exit(command ? 1 : 0);
   }
 
+  if (command.startsWith('data:')) {
+    // Only the standalone collector process gets this restricted environment.
+    for (const key of Object.keys(process.env)) {
+      if (
+        !/^(?:PATH|HOME|PWD|TMPDIR|LANG|TZ|NODE_ENV|PROJECT_CWD|PGOPTIONS|PG_(?:HOST|USER|PASSWORD|PORT|DATABASE|DB|POOL_MAX|CONNECTION_TIMEOUT_MS))$/.test(
+          key,
+        ) &&
+        !(command !== 'data:coverage' && key.startsWith('TRADEJS_DATA_'))
+      )
+        delete process.env[key];
+    }
+  }
   const nextArgs = [...args];
   if (command === 'spread:ingest') {
     nextArgs.push('--provider', 'binance_coinbase_spread');
