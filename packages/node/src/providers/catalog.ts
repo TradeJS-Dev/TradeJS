@@ -102,6 +102,8 @@ export function resolveDataInputs(
       const declaration = { ...input, params };
       validateDataInputs([declaration]);
       const observing = input.mode === 'observe';
+      if (ds.observeOnly && !observing)
+        throw Error('Provider dataset only supports observe mode: ' + ds.id);
       const requirements =
         manifest?.contextRequirements?.dataProviders?.filter(
           (r) => r.dataset === input.dataset,
@@ -137,7 +139,11 @@ export function resolveDataInputs(
         packageName,
         input: declaration,
         fields: fields.sort(),
-        mappingHash: providerHash(ds.subject),
+        mappingHash: providerHash(
+          ds.globalViewOf
+            ? { subject: ds.subject, source: ds.globalViewOf }
+            : ds.subject,
+        ),
       };
     });
 }

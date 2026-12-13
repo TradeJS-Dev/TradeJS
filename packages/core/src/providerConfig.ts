@@ -200,6 +200,28 @@ export function validateDataProviderPlugin(
       !['symbol', 'global', 'mapped'].includes(String(ds.subject.kind)) ||
       !version(ds.maxAgeMs) ||
       !version(ds.lookbackMs) ||
+      (ds.observeOnly !== undefined && typeof ds.observeOnly !== 'boolean') ||
+      (ds.dailyGroup !== undefined &&
+        (ds.kind !== 'features' ||
+          typeof ds.dailyGroup !== 'string' ||
+          !fieldPattern.test(ds.dailyGroup) ||
+          Number(ds.lookbackMs) % 86400000 !== 0 ||
+          !!ds.lookaheadMs ||
+          ds.cursorPolicy === 'resume')) ||
+      (ds.globalViewOf !== undefined &&
+        (ds.kind !== 'features' ||
+          ds.subject.kind !== 'global' ||
+          !entry.datasets.some(
+            (source: unknown) =>
+              record(source) &&
+              source.id === ds.globalViewOf &&
+              source.schemaVersion === ds.schemaVersion &&
+              source.kind === 'features' &&
+              record(source.subject) &&
+              source.subject.kind === 'mapped' &&
+              source.observeOnly === ds.observeOnly &&
+              source.dailyGroup === ds.dailyGroup,
+          ))) ||
       (ds.lookaheadMs !== undefined &&
         ds.lookaheadMs !== 0 &&
         !version(ds.lookaheadMs)) ||

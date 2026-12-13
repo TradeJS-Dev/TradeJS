@@ -108,6 +108,36 @@ integration(
       expect(
         (await read(latest.snapshot)).rows.at(-1)?.availableAt,
       ).toBeGreaterThanOrEqual(now);
+      const open = { ...observed.rows[0], key: 'today' };
+      const correction = {
+        ...observed.rows[0],
+        provenance: 'observed' as const,
+        sourceRevision: 4,
+        value: { usd: 4 },
+      };
+      const checks = {
+        ...observed,
+        rows: [],
+        rechecks: [correction, { ...correction, key: 'unknown' }],
+        diagnostics: [open],
+      };
+      const updated = await commit(latest.snapshot, checks);
+      expect(updated).toMatchObject({ updates: 1, diagnostics: [open] });
+      expect((await read(latest.snapshot)).rows.at(-1)?.value.usd).toBe(3);
+      const revised = (await read(updated.snapshot)).rows;
+      expect(revised.at(-1)?.value.usd).toBe(4);
+      expect(revised.every((r) => r.key === 'period')).toBe(true);
+      const backfill = await commit(updated.snapshot, {
+        ...observed,
+        rows: [
+          { ...correction, provenance: 'reconstructed', value: { usd: 99 } },
+        ],
+      });
+      expect(backfill.updates).toBe(0);
+      expect(await commit(backfill.snapshot, checks)).toMatchObject({
+        updates: 0,
+        repeats: 1,
+      });
       await pool.query(
         "UPDATE pg_temp.provider_observations SET content_hash='changed' WHERE revision=1",
       );

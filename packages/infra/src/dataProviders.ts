@@ -184,11 +184,16 @@ export async function publishProviderPages(
     const items: string[] = [];
     let repeats = 0;
     const covered: DataCoverageInterval[] = [];
+    const diagnostics: DataRecord[] = [];
     for (const page of pages) {
       signal.throwIfAborted();
       covered.push(...page.coverage);
-      for (let i = 0; i < page.rows.length; i += 500) {
-        const chunk = page.rows.slice(i, i + 500);
+      if (page.diagnostics) diagnostics.push(...page.diagnostics);
+      const records = page.rechecks
+        ? [...page.rows, ...page.rechecks]
+        : page.rows;
+      for (let i = 0; i < records.length; i += 500) {
+        const chunk = records.slice(i, i + 500);
         const { rows } = await client.query<{
           subject: string;
           item_key: string;
@@ -210,10 +215,34 @@ export async function publishProviderPages(
           rows.map((r) => [JSON.stringify([r.subject, r.item_key]), r]),
         );
         const additions = [];
-        for (const row of chunk) {
+        for (const [offset, row] of chunk.entries()) {
           const id = JSON.stringify([row.subject, row.key]);
           const old = latest.get(id);
           const digest = providerHash(row);
+          // A subsequent backfill must not supersede an observed or verified revision.
+          if (
+            old &&
+            old.record.provenance !== 'reconstructed' &&
+            row.provenance === 'reconstructed'
+          )
+            continue;
+          // A full series may cover years outside the requested window. Only
+          // revise existing keys there, without promoting reconstructed history.
+          if (i + offset >= page.rows.length) {
+            if (!old) continue;
+            if (
+              old.record.provenance === 'reconstructed' &&
+              old.content_hash ===
+                providerHash({
+                  ...row,
+                  provenance: 'reconstructed',
+                  availableAt: old.record.availableAt,
+                })
+            ) {
+              repeats++;
+              continue;
+            }
+          }
           if (old?.content_hash === digest) {
             repeats++;
             continue;
@@ -265,6 +294,7 @@ export async function publishProviderPages(
       items,
       covered,
       mapping,
+      ...(diagnostics.length ? { diagnostics } : {}),
       ...(checkpoint ? { checkpoint, cursor: pages.at(-1)?.cursor } : {}),
     };
     const hash = providerHash(manifest);
@@ -285,6 +315,7 @@ export async function publishProviderPages(
       snapshot: verifiedSnapshot({ scope, sequence: seq, hash }),
       updates: items.length,
       repeats,
+      ...(diagnostics.length ? { diagnostics } : {}),
     };
   } catch (error) {
     await client.query('ROLLBACK');

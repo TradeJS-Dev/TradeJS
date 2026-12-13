@@ -58,6 +58,10 @@ export type DataCoverageInterval = DataRange & {
 };
 export type DataPage = {
   rows: readonly DataRecord[];
+  /** A full-history endpoint can correct archived periods outside this sync window. */
+  rechecks?: readonly DataRecord[];
+  /** Kept in the import manifest only, never returned as observations. */
+  diagnostics?: readonly DataRecord[];
   coverage: readonly DataCoverageInterval[];
   cursor: string | null;
   complete: boolean;
@@ -114,6 +118,11 @@ interface DataSource {
   lookbackMs: number;
   lookaheadMs?: number;
   maxAgeMs: number;
+  /** Align bound feature datasets within one provider to a common UTC day end. */
+  dailyGroup?: string;
+  /** Global projection reading the global subject of a mapped dataset in this plugin. */
+  globalViewOf?: string;
+  observeOnly?: boolean;
   /** A committed cursor is reusable only for the next contiguous sync window. */
   cursorPolicy?: 'resume' | 'restart';
   resources: Readonly<Record<string, DataResource>>;
@@ -155,6 +164,7 @@ export type DataStatus =
   | 'unmapped';
 export type DataSlice = {
   asOf: number;
+  periodEnd?: number;
   status: DataStatus;
   values: DataParams;
   missing: Readonly<Record<string, string>>;
