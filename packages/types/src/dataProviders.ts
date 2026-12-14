@@ -115,6 +115,8 @@ export interface CollectorIO {
     ): Promise<{ sha256: string; bytes: number }>;
   };
   read(request: {
+    /** Stop before starting a request or retry outside a collection window. */
+    deadlineAt?: number;
     resource: string;
     dateRange?: DataRange;
     file?: { day: number; symbol: string };

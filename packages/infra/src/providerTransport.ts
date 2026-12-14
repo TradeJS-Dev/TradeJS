@@ -1,6 +1,50 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import type { CollectorIO, DataResource } from '@tradejs/types';
 
+// Error bodies may echo credentials. Only pass known codes and normalized timestamps.
+async function checkedFailure(res: Response) {
+  const reader = res.body?.getReader();
+  if (!reader) return;
+  let message = '';
+  try {
+    const decoder = new TextDecoder();
+    while (message.length <= 8192) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (part.value.length > 8192) return;
+      message += decoder.decode(part.value, { stream: true });
+    }
+    const error = JSON.parse(message)?.error;
+    if (error?.code === 'credits_exhausted') {
+      const reset = Date.parse(error.resets_at);
+      return (
+        'credits_exhausted' +
+        (Number.isFinite(reset)
+          ? ' until ' + new Date(reset).toISOString()
+          : '')
+      );
+    }
+    if (res.status === 422) {
+      const code = error?.code;
+      return [
+        'no_data',
+        'invalid_parameter',
+        'unsupported_kind',
+        'validation_error',
+        'invalid_identifier',
+        'series_unavailable',
+        'not_found',
+      ].includes(code)
+        ? code
+        : 'unprocessable_series';
+    }
+  } catch {
+    // The HTTP status still controls retry policy.
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 export function createCollectorTransport(
   resources: Readonly<Record<string, DataResource>>,
   maxRequests: number,
@@ -9,8 +53,9 @@ export function createCollectorTransport(
 ) {
   let requests = 0,
     bytes = 0;
+  const limits: Record<string, string> = {};
   const io: CollectorIO = {
-    async *read({ resource, query, dateRange, file }) {
+    async *read({ resource, query, dateRange, file, deadlineAt }) {
       const r = Object.hasOwn(resources, resource)
         ? resources[resource]
         : undefined;
@@ -74,6 +119,11 @@ export function createCollectorTransport(
       }
       for (let attempt = 0; ; attempt++) {
         signal.throwIfAborted();
+        if (
+          deadlineAt !== undefined &&
+          (!Number.isSafeInteger(deadlineAt) || Date.now() >= deadlineAt)
+        )
+          throw Error('Provider collection window closed');
         if (requests >= maxRequests)
           throw Error('Provider request budget exhausted');
         requests++;
@@ -108,6 +158,21 @@ export function createCollectorTransport(
             signal: deadline,
           }).catch(() => null);
         }
+        if (res) {
+          for (const name of [
+            'X-RateLimit-Limit',
+            'X-RateLimit-Remaining',
+            'X-Quota-Limit',
+            'X-Quota-Remaining',
+            'X-RateLimit-Reset',
+            'API-KEY-MAX-LIMIT',
+            'API-KEY-USE-LIMIT',
+          ]) {
+            const value = res.headers.get(name);
+            if (value && /^(?:[0-9]{1,16}|unlimited)$/.test(value))
+              limits[name] = value;
+          }
+        }
         if (res?.ok && res.body) {
           if (
             file &&
@@ -136,7 +201,11 @@ export function createCollectorTransport(
           }
           return;
         }
-        await res?.body?.cancel();
+        if (res && (res.status === 429 || res.status === 422)) {
+          const reason = await checkedFailure(res);
+          if (reason)
+            throw Error('Provider HTTP error ' + res.status + ' ' + reason);
+        } else await res?.body?.cancel();
         const status = res?.status ?? 0;
         if (attempt >= 2 || (status && status !== 429 && status < 500))
           throw Error('Provider HTTP error ' + status);
@@ -146,11 +215,23 @@ export function createCollectorTransport(
             ? Number(retry) * 1000
             : Date.parse(retry) - Date.now()
           : 250 * 2 ** attempt;
-        if (!Number.isFinite(delay) || delay > 30000 || requests >= maxRequests)
+        if (
+          !Number.isFinite(delay) ||
+          delay > 30000 ||
+          requests >= maxRequests ||
+          (deadlineAt !== undefined && Date.now() + delay >= deadlineAt)
+        )
           throw Error('Provider unavailable or quota exhausted');
         await wait(Math.max(0, delay), undefined, { signal });
       }
     },
   };
-  return { io, usage: () => ({ requests, bytes }) };
+  return {
+    io,
+    usage: () => ({
+      requests,
+      bytes,
+      ...(Object.keys(limits).length ? { limits: { ...limits } } : {}),
+    }),
+  };
 }

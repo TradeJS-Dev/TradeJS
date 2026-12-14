@@ -148,3 +148,52 @@ it('streams dated gzip files through a budgeted storage redirect without sharing
   await expect(consume(client())).rejects.toThrow('oversized');
   await expect(consume(client())).rejects.toThrow('Partial');
 });
+
+it('stops at exhausted credits, never echoes the provider body or retries outside a window', async () => {
+  process.env.TRADEJS_DATA_FIXTURE = 'fixture';
+  const send = jest
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'credits_exhausted',
+            message: 'fixture',
+            resets_at: '2027-01-01T00:00:00Z',
+          },
+        }),
+        {
+          status: 429,
+          headers: { 'X-Quota-Remaining': '0', 'X-RateLimit-Remaining': '88' },
+        },
+      ),
+    )
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { code: 'no_data' } }), {
+        status: 422,
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response('', { status: 503, headers: { 'Retry-After': '15' } }),
+    );
+  global.fetch = send;
+  const client = createCollectorTransport(
+    resource,
+    8,
+    new AbortController().signal,
+  );
+  await expect(read(client)).rejects.toThrow(
+    /429 credits_exhausted until 2027-01-01T00:00:00.000Z$/,
+  );
+  expect(client.usage()).toMatchObject({
+    limits: { 'X-Quota-Remaining': '0', 'X-RateLimit-Remaining': '88' },
+  });
+  await expect(read(client)).rejects.toThrow(/422 no_data$/);
+  await expect(
+    client.io
+      .read({ resource: 'feed', query: {}, deadlineAt: Date.now() + 1000 })
+      [Symbol.asyncIterator]()
+      .next(),
+  ).rejects.toThrow();
+  expect(send).toHaveBeenCalledTimes(3);
+});
