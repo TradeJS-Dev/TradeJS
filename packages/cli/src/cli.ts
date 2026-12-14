@@ -14,6 +14,7 @@ const scriptLoaders: Record<string, ScriptLoader> = {
   'research-visuals': () => import('./scripts/researchVisuals'),
   'agent-run': () => import('./scripts/agentRun'),
   'ticker-profiles': () => import('./scripts/tickerProfiles'),
+  'data:replay': () => import('./scripts/dataReplay'),
   'news:sync': () => import('./scripts/newsSync'),
   'news:world:sync': () => import('./scripts/newsWorldSync'),
   'news:import': () => import('./scripts/newsImport'),
@@ -128,7 +129,10 @@ const main = async () => {
         !/^(?:PATH|HOME|PWD|TMPDIR|LANG|TZ|NODE_ENV|PROJECT_CWD|PGOPTIONS|PG_(?:HOST|USER|PASSWORD|PORT|DATABASE|DB|POOL_MAX|CONNECTION_TIMEOUT_MS))$/.test(
           key,
         ) &&
-        !(command !== 'data:coverage' && key.startsWith('TRADEJS_DATA_'))
+        !(
+          (command === 'data:sync' || command === 'data:backfill') &&
+          key.startsWith('TRADEJS_DATA_')
+        )
       )
         delete process.env[key];
     }

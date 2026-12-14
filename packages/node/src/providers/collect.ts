@@ -1,6 +1,7 @@
 import { isDataParams } from '@tradejs/core/config';
 import {
   createCollectorTransport,
+  stageProviderFiles,
   confirmedProviderCursor,
   providerHash,
   ensureDataProviderSchema,
@@ -113,10 +114,15 @@ export async function collectProvider(
   signal.throwIfAborted();
   await ensureDataProviderSchema();
   const base = await pinProviderSnapshot(key.scope);
+  const budget =
+    ds.kind === 'execution' && typeof params.maxBytes === 'number'
+      ? params.maxBytes
+      : undefined;
   const transport = createCollectorTransport(
     ds.resources,
     q.maxRequests,
     signal,
+    budget,
   );
   const checkpoint =
     q.operation === 'sync' && ds.cursorPolicy === 'resume'
@@ -149,92 +155,105 @@ export async function collectProvider(
   const pages: DataPage[] = [];
   const cursors = new Set<string>();
   let size = 0;
-  for await (const p of ds.collect(request, transport.io)) {
-    signal.throwIfAborted();
-    if (
-      !p ||
-      pages.at(-1)?.complete ||
-      typeof p.complete !== 'boolean' ||
-      (!p.complete && !p.cursor) ||
-      (p.cursor !== null &&
-        (typeof p.cursor !== 'string' || cursors.has(p.cursor))) ||
-      !Array.isArray(p.rows) ||
-      !Array.isArray(p.coverage) ||
-      p.rows.some((r) => !validRow(r) || !q.subjects.includes(r.subject)) ||
-      (p.rechecks !== undefined &&
-        (q.operation !== 'sync' ||
-          !Array.isArray(p.rechecks) ||
-          p.rechecks.some(
-            (r) =>
-              !validRow(r) ||
-              !q.subjects.includes(r.subject) ||
-              r.kind !== 'period' ||
-              (r.start >= from && r.end <= q.to) ||
-              r.end > Date.now() ||
-              r.provenance !== 'observed',
-          ))) ||
-      (p.diagnostics !== undefined &&
-        (!Array.isArray(p.diagnostics) ||
-          p.diagnostics.some(
-            (r) => !validRow(r) || !q.subjects.includes(r.subject),
-          ))) ||
-      p.coverage.some(
-        (c) =>
-          !range(c) ||
-          c.from < from ||
-          c.to > q.to ||
-          !validOrigin(c) ||
-          !q.subjects.includes(c.subject),
+  const stage =
+    ds.kind === 'execution'
+      ? await stageProviderFiles(q.projectRoot, key.scope, budget ?? 0, signal)
+      : undefined;
+  try {
+    const io = stage
+      ? { ...transport.io, archive: stage.archive }
+      : transport.io;
+    for await (const p of ds.collect(request, io)) {
+      signal.throwIfAborted();
+      if (
+        !p ||
+        pages.at(-1)?.complete ||
+        typeof p.complete !== 'boolean' ||
+        (!p.complete && !p.cursor) ||
+        (p.cursor !== null &&
+          (typeof p.cursor !== 'string' || cursors.has(p.cursor))) ||
+        !Array.isArray(p.rows) ||
+        !Array.isArray(p.coverage) ||
+        p.rows.some((r) => !validRow(r) || !q.subjects.includes(r.subject)) ||
+        (p.rechecks !== undefined &&
+          (q.operation !== 'sync' ||
+            !Array.isArray(p.rechecks) ||
+            p.rechecks.some(
+              (r) =>
+                !validRow(r) ||
+                !q.subjects.includes(r.subject) ||
+                r.kind !== 'period' ||
+                (r.start >= from && r.end <= q.to) ||
+                r.end > Date.now() ||
+                r.provenance !== 'observed',
+            ))) ||
+        (p.diagnostics !== undefined &&
+          (!Array.isArray(p.diagnostics) ||
+            p.diagnostics.some(
+              (r) => !validRow(r) || !q.subjects.includes(r.subject),
+            ))) ||
+        p.coverage.some(
+          (c) =>
+            !range(c) ||
+            c.from < from ||
+            c.to > q.to ||
+            !validOrigin(c) ||
+            !q.subjects.includes(c.subject),
+        )
       )
-    )
-      throw Error('Invalid or repeated data provider page');
-    const page = structuredClone(p);
-    if (ds.kind === 'news' && ds.revisionHistory) {
-      // An unchanged row is deduplicated in storage. Keep its confirmation
-      // on the batch so an empty response cannot refresh an old countdown.
-      for (const c of page.coverage)
-        c.confirmedKeys = page.rows
-          .filter(
-            (r) =>
-              r.kind === 'event' &&
-              r.subject === c.subject &&
-              r.provenance === c.provenance &&
-              r.scheduledAt !== null &&
-              r.scheduledAt >= c.from &&
-              r.scheduledAt < c.to,
-          )
-          .map((r) => r.key);
+        throw Error('Invalid or repeated data provider page');
+      const page = structuredClone(p);
+      if (ds.kind === 'news' && ds.revisionHistory) {
+        // An unchanged row is deduplicated in storage. Keep its confirmation
+        // on the batch so an empty response cannot refresh an old countdown.
+        for (const c of page.coverage)
+          c.confirmedKeys = page.rows
+            .filter(
+              (r) =>
+                r.kind === 'event' &&
+                r.subject === c.subject &&
+                r.provenance === c.provenance &&
+                r.scheduledAt !== null &&
+                r.scheduledAt >= c.from &&
+                r.scheduledAt < c.to,
+            )
+            .map((r) => r.key);
+      }
+      size += Buffer.byteLength(JSON.stringify(page));
+      if (size > 64 * 1024 * 1024 || pages.length >= 10000)
+        throw Error('Provider window too large; split the range');
+      if (p.cursor !== null) cursors.add(p.cursor);
+      pages.push(page);
     }
-    size += Buffer.byteLength(JSON.stringify(page));
-    if (size > 64 * 1024 * 1024 || pages.length >= 10000)
-      throw Error('Provider window too large; split the range');
-    if (p.cursor !== null) cursors.add(p.cursor);
-    pages.push(page);
+    if (!pages.at(-1)?.complete || !pages.some((p) => p.coverage.length))
+      throw Error('Incomplete provider coverage');
+    if (ds.schedule) {
+      if (pages.length !== 1) throw Error('Expected one complete schedule');
+      pages[0] = await sealSchedule(pages[0], request, key, base);
+      size = Buffer.byteLength(JSON.stringify(pages[0]));
+      if (size > 64 * 1024 * 1024) throw Error('Schedule window too large');
+    }
+    const objectBytes = await stage?.commit();
+    const result = await publishProviderPages(
+      key,
+      pages,
+      ds.subject,
+      base,
+      signal,
+      checkpoint,
+    );
+    return {
+      ...result,
+      ...transport.usage(),
+      sizeBytes: size,
+      ...(objectBytes === undefined ? {} : { objectBytes }),
+      subjects: q.subjects.length,
+      from,
+      to: q.to,
+    };
+  } finally {
+    await stage?.cleanup();
   }
-  if (!pages.at(-1)?.complete || !pages.some((p) => p.coverage.length))
-    throw Error('Incomplete provider coverage');
-  if (ds.schedule) {
-    if (pages.length !== 1) throw Error('Expected one complete schedule');
-    pages[0] = await sealSchedule(pages[0], request, key, base);
-    size = Buffer.byteLength(JSON.stringify(pages[0]));
-    if (size > 64 * 1024 * 1024) throw Error('Schedule window too large');
-  }
-  const result = await publishProviderPages(
-    key,
-    pages,
-    ds.subject,
-    base,
-    signal,
-    checkpoint,
-  );
-  return {
-    ...result,
-    ...transport.usage(),
-    sizeBytes: size,
-    subjects: q.subjects.length,
-    from,
-    to: q.to,
-  };
 }
 export async function providerCoverage(
   q: Query & { snapshot?: import('@tradejs/types').DataSnapshot },
@@ -267,6 +286,9 @@ export async function providerCoverage(
     subjects.push({
       subject,
       versions: archive.rows.length,
+      ...(ds.kind === 'execution'
+        ? { partitions: ds.project({ asOf, subject, rows: archive.rows }, {}) }
+        : {}),
       archiveBytes: Buffer.byteLength(JSON.stringify(archive)),
       excluded: archive.coverage.length - live.length,
       gaps: providerGaps(live, q.from, q.to),
