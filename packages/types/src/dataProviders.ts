@@ -90,12 +90,34 @@ export type DataResource = {
   url: string;
   /** Append two UTC dates to the fixed path. */
   dateRangePath?: true;
+  /** A daily gzip file under a fixed resource URL. */
+  dailyFile?: true;
+  storageHosts?: readonly string[];
   auth?: { header: string; env: string; prefix?: string };
 };
+export interface ProviderFiles {
+  open(sha256: string): AsyncIterable<Uint8Array>;
+}
+export interface ExecutionArchive extends ProviderFiles {
+  snapshot: DataSnapshot;
+  partitions(
+    dataset: string,
+    symbol: string,
+    from: number,
+    to: number,
+  ): Promise<readonly DataPartition[]>;
+}
 export interface CollectorIO {
+  archive?: ProviderFiles & {
+    freeBytes: number;
+    put(
+      source: AsyncIterable<Uint8Array>,
+    ): Promise<{ sha256: string; bytes: number }>;
+  };
   read(request: {
     resource: string;
     dateRange?: DataRange;
+    file?: { day: number; symbol: string };
     query: Readonly<Record<string, string>>;
   }): AsyncIterable<Uint8Array>;
 }
@@ -125,6 +147,7 @@ export type DataProjection = {
 export interface DataPartition extends DataRange {
   sha256: string;
   rows: number;
+  indexSha256?: string;
 }
 interface DataSource {
   id: string;
@@ -162,6 +185,7 @@ export type DataSet = DataSource &
       }
     | {
         kind: 'execution';
+        replay?(archive: ExecutionArchive, spec: unknown): Promise<unknown>;
         project(
           reader: DataReader,
           params: DataParams,

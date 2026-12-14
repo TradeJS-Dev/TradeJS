@@ -10,6 +10,7 @@ import type {
 } from '@tradejs/types';
 import { getPool } from './timescale/pool';
 
+export { stageProviderFiles, providerFiles } from './providerFiles';
 export { createCollectorTransport } from './providerTransport';
 function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);

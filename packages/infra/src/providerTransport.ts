@@ -5,11 +5,12 @@ export function createCollectorTransport(
   resources: Readonly<Record<string, DataResource>>,
   maxRequests: number,
   signal: AbortSignal,
+  fileBudget?: number,
 ) {
   let requests = 0,
     bytes = 0;
   const io: CollectorIO = {
-    async *read({ resource, query, dateRange }) {
+    async *read({ resource, query, dateRange, file }) {
       const r = Object.hasOwn(resources, resource)
         ? resources[resource]
         : undefined;
@@ -23,6 +24,28 @@ export function createCollectorTransport(
         url.hash
       )
         throw Error('Invalid provider endpoint');
+      if (r.dailyFile || file !== undefined) {
+        if (
+          !r.dailyFile ||
+          !file ||
+          !Number.isSafeInteger(file.day) ||
+          file.day < 0 ||
+          file.day >= Date.UTC(10000, 0, 1) ||
+          file.day % 86400000 !== 0 ||
+          typeof file.symbol !== 'string' ||
+          !/^[A-Z0-9]{1,60}$/.test(file.symbol) ||
+          !fileBudget ||
+          !Number.isSafeInteger(fileBudget) ||
+          fileBudget <= 0
+        )
+          throw Error('Invalid daily provider file');
+        url.pathname +=
+          '/' +
+          new Date(file.day).toISOString().slice(0, 10).replaceAll('-', '/') +
+          '/' +
+          file.symbol +
+          '.csv.gz';
+      }
       if (r.dateRangePath || dateRange !== undefined) {
         if (
           !r.dateRangePath ||
@@ -54,13 +77,46 @@ export function createCollectorTransport(
         if (requests >= maxRequests)
           throw Error('Provider request budget exhausted');
         requests++;
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-        const res = await fetch(url, {
+        const deadline = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(file ? 1800000 : 15000),
+        ]);
+        let res = await fetch(url, {
           headers,
           signal: deadline,
-          redirect: 'error',
+          redirect: file ? 'manual' : 'error',
         }).catch(() => null);
+        if (file && res && [301, 302, 303, 307, 308].includes(res.status)) {
+          await res.body?.cancel();
+          const location = res.headers.get('location');
+          const target = location ? URL.parse(location) : null;
+          if (
+            !target ||
+            target.protocol !== 'https:' ||
+            target.port ||
+            target.username ||
+            target.password ||
+            !r.storageHosts?.includes(target.hostname)
+          )
+            throw Error('Invalid provider storage redirect');
+          if (requests >= maxRequests)
+            throw Error('Provider request budget exhausted');
+          requests++;
+          // Signed storage URLs are short-lived. Never forward provider credentials.
+          res = await fetch(target, {
+            redirect: 'error',
+            signal: deadline,
+          }).catch(() => null);
+        }
         if (res?.ok && res.body) {
+          if (
+            file &&
+            (res.status !== 200 ||
+              Number(res.headers.get('content-length')) > fileBudget! - bytes)
+          ) {
+            await res.body.cancel();
+            throw Error('Partial or oversized provider file');
+          }
           let size = 0;
           const reader = res.body.getReader();
           try {
@@ -69,7 +125,8 @@ export function createCollectorTransport(
               if (done) break;
               bytes += chunk.byteLength;
               size += chunk.byteLength;
-              if (size > 32 * 1024 * 1024) throw Error('Too large');
+              if (file ? bytes > fileBudget! : size > 32 * 1024 * 1024)
+                throw Error('Too large');
               yield chunk;
             }
           } catch {

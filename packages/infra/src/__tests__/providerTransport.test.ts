@@ -100,3 +100,51 @@ it('appends inclusive UTC dates only to declared range resources', async () => {
   );
   expect(send).toHaveBeenCalledTimes(1);
 });
+it('streams dated gzip files through a budgeted storage redirect without sharing the API key', async () => {
+  process.env.TRADEJS_DATA_FIXTURE = 'fixture';
+  const client = () =>
+    createCollectorTransport(
+      {
+        feed: {
+          ...resource.feed,
+          dailyFile: true,
+          storageHosts: ['storage.invalid'],
+        },
+      },
+      2,
+      new AbortController().signal,
+      8,
+    );
+  const redirect = (host: string) =>
+    new Response(null, {
+      status: 302,
+      headers: { location: 'https://' + host + '/signed' },
+    });
+  const send = jest
+    .fn()
+    .mockResolvedValueOnce(redirect('storage.invalid'))
+    .mockResolvedValueOnce(new Response('gzip'))
+    .mockResolvedValueOnce(redirect('other.invalid'))
+    .mockResolvedValueOnce(new Response('oversized'))
+    .mockResolvedValueOnce(new Response('part', { status: 206 }));
+  global.fetch = send;
+  const consume = async (c: ReturnType<typeof client>, symbol = 'ETHUSDT') => {
+    for await (const _chunk of c.io.read({
+      resource: 'feed',
+      query: {},
+      file: { day: Date.UTC(2024, 0, 1), symbol },
+    })) {
+    }
+  };
+  await expect(consume(client(), '../broken')).rejects.toThrow('daily');
+  const first = client();
+  await consume(first);
+  expect(first.usage()).toEqual({ requests: 2, bytes: 4 });
+  expect(String(send.mock.calls[0][0])).toBe(
+    'https://example.invalid/feed/2024/01/01/ETHUSDT.csv.gz',
+  );
+  expect(send.mock.calls[1][1].headers).toBeUndefined();
+  await expect(consume(client())).rejects.toThrow('redirect');
+  await expect(consume(client())).rejects.toThrow('oversized');
+  await expect(consume(client())).rejects.toThrow('Partial');
+});

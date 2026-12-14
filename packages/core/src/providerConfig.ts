@@ -153,6 +153,20 @@ function validResource(resource: unknown) {
   }
   if (resource.dateRangePath !== undefined && resource.dateRangePath !== true)
     return false;
+  if (
+    resource.dailyFile !== undefined &&
+    (resource.dailyFile !== true || resource.dateRangePath !== undefined)
+  )
+    return false;
+  if (
+    resource.storageHosts !== undefined &&
+    (!resource.dailyFile ||
+      !Array.isArray(resource.storageHosts) ||
+      !resource.storageHosts.every(
+        (host) => typeof host === 'string' && /^[a-z0-9.-]+$/.test(host),
+      ))
+  )
+    return false;
   const auth = resource.auth;
   return (
     auth === undefined ||
@@ -239,8 +253,12 @@ export function validateDataProviderPlugin(
       (ds.cursorPolicy !== undefined &&
         ds.cursorPolicy !== 'resume' &&
         ds.cursorPolicy !== 'restart') ||
+      (ds.replay !== undefined &&
+        (ds.kind !== 'execution' || typeof ds.replay !== 'function')) ||
       !record(ds.resources) ||
       !Object.values(ds.resources).every(validResource) ||
+      (ds.kind !== 'execution' &&
+        Object.values(ds.resources).some((r) => record(r) && r.dailyFile)) ||
       ['project', 'collect', 'parseParams'].some(
         (k) => typeof ds[k] !== 'function',
       )
