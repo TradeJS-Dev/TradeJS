@@ -138,6 +138,60 @@ integration(
         updates: 0,
         repeats: 1,
       });
+      const delayed = {
+        ...observed.rows[0],
+        key: 'estimate',
+        availableAt: now + 3600000,
+        provenance: 'reconstructed' as const,
+      };
+      const historical = await commit(await pinProviderSnapshot(scope), {
+        ...observed,
+        rows: [delayed],
+      });
+      const real = await commit(historical.snapshot, {
+        ...observed,
+        rows: [
+          {
+            ...delayed,
+            sourceRevision: 4,
+            availableAt: 1000,
+            provenance: 'observed',
+          },
+        ],
+      });
+      expect(
+        (await read(historical.snapshot)).rows.filter(
+          (r) => r.key === 'estimate',
+        ),
+      ).toHaveLength(1);
+      expect(
+        (await read(real.snapshot)).rows.find(
+          (r) => r.key === 'estimate' && r.revision === 2,
+        )?.availableAt,
+      ).toBeGreaterThanOrEqual(now);
+      const fixed = { ...key, dataset: 'demo.fixed' };
+      const save = async (p: DataPage) =>
+        publishProviderPages(
+          fixed,
+          [p],
+          { kind: 'global' },
+          await pinProviderSnapshot(scope),
+          signal,
+          undefined,
+          ['global'],
+        );
+      await save(page(1, 1));
+      const stable = await save(page(1, 1));
+      expect(stable.repeats).toBe(1);
+      await expect(save(page(1, 2))).rejects.toThrow('conflict');
+      await expect(save(page(1, 1))).rejects.toThrow('quarantined');
+      expect(await pinProviderSnapshot(scope)).toEqual(stable.snapshot);
+      expect(
+        (await pool.query('SELECT original,incoming FROM provider_conflicts'))
+          .rows,
+      ).toMatchObject([
+        { original: { value: { usd: 1 } }, incoming: { value: { usd: 2 } } },
+      ]);
       const skew = Date.now() + 60000;
       const clock = jest.spyOn(Date, 'now').mockReturnValue(skew);
       try {

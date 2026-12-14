@@ -236,6 +236,59 @@ it('shares a frozen window across symbols, projects zero and verifies exact repl
   expect(observed.active).toBe(false);
   expect(global.fetch).not.toHaveBeenCalled();
 });
+it('prefers a real observation once available, even when a diagnostic delay was longer', () => {
+  const estimated = { ...row(999, 1, 1), provenance: 'reconstructed' as const };
+  const actual = { ...row(980, 2, 2), provenance: 'observed' as const };
+  for (const rows of [
+    [estimated, actual],
+    [actual, estimated],
+  ]) {
+    expect(selectProviderRows(rows, 1000, 900, 1000, true)).toEqual([actual]);
+    expect(selectProviderRows(rows, 1000, 900, 1000, false)).toEqual([actual]);
+  }
+});
+
+it('allows a discrete sample at the boundary, keeps diagnostics private and rejects invalid periods', async () => {
+  const root = project();
+  const file = path.join(root, 'node_modules', 'plugin-demo', 'index.js');
+  fs.appendFileSync(
+    file,
+    `
+ const ds=module.exports.dataProviderEntries[0].datasets[0];
+ ds.discrete=true;
+ ds.project=({rows,asOf},p)=>({values:{usd:rows[0].value.usd},periodEnd:asOf+p.offset,diagnostics:{count:rows.length}});
+ `,
+  );
+  jest.spyOn(db, 'readProviderArchive').mockResolvedValue({
+    coverage: [{ ...coverage, from: 1000, to: 1001 }],
+    rows: [{ ...row(1000, 1, 5), kind: 'tick', eventAt: 1000, sequence: 'a' }],
+  });
+  const frame = async (mode: DataInput['mode'], offset = 0) =>
+    resolveDataFrame(
+      await createDataPlan(root, 'BTCUSDT', manifest, {
+        inputs: [{ ...input, params: { offset }, mode }],
+        snapshot: await snapshot(root),
+      }),
+      1000,
+    );
+  expect((await frame('observe')).decision.inputs[input.dataset]).toMatchObject(
+    { status: 'partial', diagnostics: { count: 1 }, periodEnd: 1000 },
+  );
+  expect((await frame('required')).providers[input.dataset]).toMatchObject({
+    status: 'available',
+    values: { usd: 5 },
+  });
+  expect(
+    (await frame('required')).providers[input.dataset].diagnostics,
+  ).toBeUndefined();
+  expect((await frame('required', 1)).providers[input.dataset].status).toBe(
+    'unavailable',
+  );
+  expect((await frame('required', -90)).providers[input.dataset].status).toBe(
+    'stale',
+  );
+});
+
 it('reports holes, stale or absent data, without substituting a zero', async () => {
   const root = project();
   jest

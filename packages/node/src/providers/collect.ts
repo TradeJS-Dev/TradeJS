@@ -241,6 +241,7 @@ export async function collectProvider(
       base,
       signal,
       checkpoint,
+      ds.kind === 'features' && ds.immutable ? q.subjects : undefined,
     );
     return {
       ...result,

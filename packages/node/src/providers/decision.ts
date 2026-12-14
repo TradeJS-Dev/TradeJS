@@ -214,7 +214,7 @@ async function project(
     asOf: t,
     ...(periodEnd === undefined ? {} : { periodEnd }),
     values:
-      ds.dailyGroup || ds.schedule
+      ds.dailyGroup || ds.schedule || (ds.kind === 'features' && ds.discrete)
         ? Object.fromEntries(fields.map((k) => [k, null]))
         : {},
     revisionHash: providerHash({ input, subject, mappingHash, t }),
@@ -235,11 +235,12 @@ async function project(
     const from = ds.schedule ? t + 1 : (periodEnd ?? t) - ds.lookbackMs,
       to = periodEnd ?? t + (ds.lookaheadMs ?? 0) + (ds.schedule ? 1 : 0);
     const diagnostic = plan.run.diagnostic === true;
+    const discrete = ds.kind === 'features' && ds.discrete;
     const coverage = archive.coverage.filter(
       (c) =>
         c.availableAt <= t &&
         (diagnostic || c.provenance !== 'reconstructed') &&
-        c.from < to &&
+        (c.from < to || (discrete && c.from === t)) &&
         c.to > from,
     );
     const schedule = ds.schedule
@@ -285,13 +286,13 @@ async function project(
         ))
     )
       return absent('partial', revisionHash);
-    if (providerGaps(coverage, from, to).length)
+    if (!discrete && providerGaps(coverage, from, to).length)
       return absent('partial', revisionHash);
     const reader = freeze({
       asOf: t,
       subject,
       rows,
-      ...(history ? { coverage } : {}),
+      ...(history || discrete ? { coverage } : {}),
     });
     const params = Object.freeze({ ...input.params });
     if (ds.kind === 'news') {
@@ -330,6 +331,24 @@ async function project(
       Object.keys(output.values).some((k) => !Object.hasOwn(ds.fields, k))
     )
       return absent('unavailable');
+    if (discrete) {
+      if (
+        output.periodEnd !== undefined &&
+        (!Number.isSafeInteger(output.periodEnd) ||
+          output.periodEnd < 0 ||
+          output.periodEnd > t)
+      )
+        return absent('unavailable', revisionHash);
+      if (output.periodEnd !== undefined && t - output.periodEnd > ds.maxAgeMs)
+        return absent('stale', revisionHash);
+      if (output.diagnostics !== undefined && !isDataParams(output.diagnostics))
+        return absent('unavailable', revisionHash);
+      if (output.status && output.status !== 'partial')
+        return absent(
+          output.status === 'stale' ? 'stale' : 'unavailable',
+          revisionHash,
+        );
+    }
     const missing: Record<string, string> = {};
     const values: Record<string, string | boolean | number | null> = {};
     for (const k of fields) {
@@ -348,7 +367,17 @@ async function project(
         values,
         missing,
         revisionHash,
-        status: Object.keys(missing).length ? 'partial' : 'available',
+        ...(discrete && output.periodEnd !== undefined
+          ? { periodEnd: output.periodEnd }
+          : {}),
+        ...(discrete && input.mode === 'observe' && output.diagnostics
+          ? { diagnostics: output.diagnostics }
+          : {}),
+        status:
+          (discrete && output.status === 'partial') ||
+          Object.keys(missing).length
+            ? 'partial'
+            : 'available',
       },
     };
   } catch {

@@ -143,6 +143,10 @@ export type DataFeature = Pick<
   'unit' | 'scope' | 'description'
 > & { ai?: boolean; nullable?: boolean };
 export type DataProjection = {
+  /** Discrete sources can describe gaps and the last closed period explicitly. */
+  status?: 'stale' | 'partial' | 'unavailable';
+  periodEnd?: number;
+  diagnostics?: DataParams;
   values: DataParams;
   missing?: Readonly<Record<string, string>>;
 };
@@ -176,6 +180,10 @@ export type DataSet = DataSource &
   (
     | {
         kind: 'features';
+        /** The projector validates its exact sessions or samples, without filling gaps. */
+        discrete?: true;
+        /** Corrections quarantine the subject instead of advancing the archive. */
+        immutable?: true;
         fields: Readonly<Record<string, DataFeature>>;
         project(reader: DataReader, params: DataParams): DataProjection;
       }
@@ -215,6 +223,7 @@ export type DataSlice = {
   values: DataParams;
   missing: Readonly<Record<string, string>>;
   revisionHash: string;
+  diagnostics?: DataParams;
   newsComparison?: {
     baseline: NewsGateFeatures;
     enriched: NewsGateFeatures;

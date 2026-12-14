@@ -226,6 +226,13 @@ export function validateDataProviderPlugin(
       (ds.revisionHistory !== undefined &&
         (ds.kind !== 'news' || ds.revisionHistory !== true)) ||
       (ds.observeOnly !== undefined && typeof ds.observeOnly !== 'boolean') ||
+      (ds.discrete !== undefined &&
+        (ds.discrete !== true ||
+          ds.kind !== 'features' ||
+          ds.dailyGroup !== undefined ||
+          ds.schedule !== undefined)) ||
+      (ds.immutable !== undefined &&
+        (ds.immutable !== true || ds.kind !== 'features')) ||
       (ds.dailyGroup !== undefined &&
         (ds.kind !== 'features' ||
           typeof ds.dailyGroup !== 'string' ||

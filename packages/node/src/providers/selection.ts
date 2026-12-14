@@ -67,8 +67,12 @@ export function selectProviderRows(
     const old = latest.get(row.key);
     if (
       !old ||
-      row.availableAt > old.availableAt ||
-      (row.availableAt === old.availableAt && row.revision > old.revision)
+      (old.provenance === 'reconstructed' &&
+        row.provenance !== 'reconstructed') ||
+      ((old.provenance === 'reconstructed') ===
+        (row.provenance === 'reconstructed') &&
+        (row.availableAt > old.availableAt ||
+          (row.availableAt === old.availableAt && row.revision > old.revision)))
     )
       latest.set(row.key, row);
   }

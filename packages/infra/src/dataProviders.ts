@@ -54,6 +54,11 @@ export const ensureDataProviderSchema = async () => {
  PRIMARY KEY(scope,dataset,schema_version,subject,item_key,revision));
  CREATE INDEX IF NOT EXISTS provider_read ON provider_observations
  (scope,dataset,schema_version,subject,seq,((record->>'availableAt')::bigint));
+ CREATE TABLE IF NOT EXISTS provider_conflicts (
+ scope text NOT NULL,dataset text NOT NULL,schema_version integer NOT NULL,
+ subject text NOT NULL,item_key text NOT NULL, observed_at bigint NOT NULL,
+ original jsonb NOT NULL, incoming jsonb NOT NULL,
+ PRIMARY KEY(scope,dataset,schema_version,subject));
  CREATE TABLE IF NOT EXISTS provider_coverage (
  scope text NOT NULL,dataset text NOT NULL,schema_version integer NOT NULL,
  subject text NOT NULL,range_start bigint NOT NULL,range_end bigint NOT NULL,
@@ -136,6 +141,19 @@ export async function confirmedProviderCursor(
 const readTime = (r: DataRecord) =>
   r.kind === 'period' ? r.end : r.kind === 'tick' ? r.eventAt : 0;
 
+class ImmutableConflict extends Error {
+  constructor(
+    readonly original: DataRecord,
+    readonly incoming: DataRecord,
+  ) {
+    super('Immutable provider conflict; subject quarantined');
+  }
+}
+function sourceContent(row: DataRecord) {
+  const { provenance, availableAt, proof, ...content } = row;
+  return providerHash(content);
+}
+
 // Publication is serialized only within a project. No HTTP requests while holding a DB lock.
 // A committed but not yet sealed batch stays invisible. A retry seals it before advancing.
 export async function publishProviderPages(
@@ -145,6 +163,7 @@ export async function publishProviderPages(
   base: DataSnapshot,
   signal: AbortSignal,
   checkpoint?: { stream: string; to: number },
+  immutableSubjects?: readonly string[],
 ) {
   if (
     !pages.length ||
@@ -185,6 +204,16 @@ export async function publishProviderPages(
       base.hash !== (prior?.digest ?? emptySnapshot(scope).hash)
     )
       throw Error('Stale data batch; retry the window');
+    if (
+      immutableSubjects &&
+      (
+        await client.query(
+          'SELECT 1 FROM provider_conflicts WHERE scope=$1 AND dataset=$2 AND schema_version=$3 AND subject=ANY($4::text[]) LIMIT 1',
+          [...args, immutableSubjects],
+        )
+      ).rowCount
+    )
+      throw Error('Immutable provider subject quarantined');
     const seq = prev + 1;
     const observedAt = Date.now();
     const items: string[] = [];
@@ -225,6 +254,12 @@ export async function publishProviderPages(
           const id = JSON.stringify([row.subject, row.key]);
           const old = latest.get(id);
           const digest = providerHash(row);
+          if (
+            immutableSubjects &&
+            old &&
+            sourceContent(old.record) !== sourceContent(row)
+          )
+            throw new ImmutableConflict(old.record, row);
           // A subsequent backfill must not supersede an observed or verified revision.
           if (
             old &&
@@ -261,6 +296,11 @@ export async function publishProviderPages(
             throw Error('Conflicting or obsolete source revision');
           if (
             old?.record.availableAt !== undefined &&
+            // An estimated historical delay is not a lower bound on a real receipt.
+            !(
+              old.record.provenance === 'reconstructed' &&
+              row.provenance !== 'reconstructed'
+            ) &&
             row.availableAt !== undefined &&
             row.availableAt < old.record.availableAt
           )
@@ -325,6 +365,21 @@ export async function publishProviderPages(
     };
   } catch (error) {
     await client.query('ROLLBACK');
+    // Keep the lock across the rollback. Evidence survives, but neither a
+    // conflicting row nor unrelated rows in the failed batch become visible.
+    if (error instanceof ImmutableConflict) {
+      await client.query(
+        'INSERT INTO provider_conflicts VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
+        [
+          ...args,
+          error.incoming.subject,
+          error.incoming.key,
+          Date.now(),
+          error.original,
+          error.incoming,
+        ],
+      );
+    }
     throw error;
   } finally {
     try {
