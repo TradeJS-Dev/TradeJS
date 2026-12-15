@@ -11,6 +11,40 @@ export const RESEARCH_ENTRY_POLICY_CAPABILITIES = {
 
 const forbidden =
   /(?:^|\.)(?:__proto__|prototype|constructor|profit|pnl|outcome|tradeResult|backtestExecution|quality|deterministicQuality|approvalAllowedNow|timestamp|knownAt|source|coverage|points|rows|length)(?:\.|$)/i;
+// Match the registered feature names emitted by ai-pocket-search. The
+// snapshot keys contain dots and must never be traversed as nested paths.
+const registeredProvider =
+  /^registered\.providers\.([a-z][a-z0-9-]*\.[a-zA-Z][a-zA-Z0-9_]*)\.([a-zA-Z][a-zA-Z0-9_]*)$/;
+
+function predicateValue(payload: AiPayload, path: string): unknown {
+  const provider = registeredProvider.exec(path);
+  if (provider) {
+    const snapshot = payload.featureSnapshot;
+    const id = path.slice('registered.'.length);
+    const definition = snapshot?.definitions.find((item) => item.id === id);
+    if (
+      !snapshot ||
+      definition?.role !== 'input' ||
+      definition.source !== 'signal' ||
+      definition.path !==
+        `additionalIndicators.baseContext.providers.${provider[1]}.values.${provider[2]}` ||
+      !Object.hasOwn(snapshot.values, id)
+    )
+      return undefined;
+    return snapshot.values[id];
+  }
+  return path
+    .split('.')
+    .reduce<unknown>(
+      (current, key) =>
+        current != null &&
+        typeof current === 'object' &&
+        Object.hasOwn(current, key)
+          ? Reflect.get(current, key)
+          : undefined,
+      payload,
+    );
+}
 
 /** Preserve the canonical signal-time snapshot even when an AI adapter emits
  * only its strategy-specific fields. Both discovery and execution use this. */
@@ -78,7 +112,8 @@ export const parseResearchEntryPolicy = (
       if (
         !predicate ||
         typeof predicate.path !== 'string' ||
-        !/^additionalIndicators\.[a-zA-Z0-9_.]+$/.test(predicate.path) ||
+        (!/^additionalIndicators\.[a-zA-Z0-9_.]+$/.test(predicate.path) &&
+          !registeredProvider.test(predicate.path)) ||
         forbidden.test(predicate.path) ||
         !['<=', '>=', '=='].includes(predicate.op) ||
         (predicate.op === '=='
@@ -99,17 +134,7 @@ export const matchesResearchEntryRules = (
   predicates: NonNullable<ResearchEntryPolicy['rules']['LONG']>,
 ): boolean =>
   predicates.every((predicate) => {
-    const value = predicate.path
-      .split('.')
-      .reduce<unknown>(
-        (current, key) =>
-          current != null &&
-          typeof current === 'object' &&
-          Object.hasOwn(current, key)
-            ? Reflect.get(current, key)
-            : undefined,
-        payload,
-      );
+    const value = predicateValue(payload, predicate.path);
     if (value == null) return false;
     if (predicate.op === '==') return value === predicate.value;
     if (typeof value !== 'number' || !Number.isFinite(value)) return false;
@@ -173,17 +198,7 @@ export const evaluateResearchEntryPolicy = async (
     allowed,
     reason: allowed ? 'RULES_APPROVED' : 'PREDICATE_REJECTED',
     predicates: rules?.map((rule) => {
-      const value = rule.path
-        .split('.')
-        .reduce<unknown>(
-          (current, key) =>
-            current &&
-            typeof current === 'object' &&
-            Object.hasOwn(current, key)
-              ? Reflect.get(current, key)
-              : undefined,
-          payload,
-        );
+      const value = predicateValue(payload, rule.path);
       return {
         path: rule.path,
         actual:

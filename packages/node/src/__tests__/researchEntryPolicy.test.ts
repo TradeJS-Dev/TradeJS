@@ -43,6 +43,11 @@ describe('frozen research entry policy', () => {
       'additionalIndicators.__proto__.x',
       'signal.timestamp',
       'additionalIndicators.context.rows',
+      'registered.providers.demo.flow.rows',
+      'registered.providers.demo.flow.usd.future',
+      'registered.providers.demo.flow.__proto__',
+      'registered.policy.decision',
+      'featureSnapshot.values.providers.demo.flow.usd',
     ])
       expect(() =>
         parseResearchEntryPolicy({
@@ -56,6 +61,62 @@ describe('frozen research entry policy', () => {
     expect(() =>
       parseResearchEntryPolicy({ ...policy, minQuality: 6 }),
     ).toThrow('contract');
+  });
+  it('reads and reports only declared provider input values from the frozen snapshot', async () => {
+    const id = 'providers.demo.flow.usd';
+    const path = 'registered.' + id;
+    const rule = { path, op: '>=' as const, value: 0 };
+    const parsed = parseResearchEntryPolicy({
+      ...policy,
+      rules: { ...policy.rules, LONG: [rule] },
+    });
+    const definition = {
+      id,
+      path: 'additionalIndicators.baseContext.providers.demo.flow.values.usd',
+      role: 'input',
+      source: 'signal',
+      unit: 'USD',
+      description: 'Balance',
+      scope: 'global',
+      version: 1,
+    } as const;
+    const snapshot = {
+      schema: 'tradejs-ai-features/v1',
+      definitions: [definition],
+      values: { [id]: 0 },
+    } as const;
+    jest
+      .mocked(buildAiPayload)
+      .mockReturnValue({ ...payload, featureSnapshot: snapshot });
+    const onDecision = jest.fn();
+    expect(
+      await evaluateResearchEntryPolicy(
+        parsed,
+        { strategy: 'Example', direction: 'LONG' } as Signal,
+        onDecision,
+      ),
+    ).toBe(true);
+    expect(onDecision).toHaveBeenCalledWith(
+      expect.objectContaining({
+        predicates: [{ path, actual: 0, passed: true }],
+      }),
+    );
+    for (const featureSnapshot of [
+      undefined,
+      { ...snapshot, values: { [id]: null } },
+      { ...snapshot, definitions: [] },
+      {
+        ...snapshot,
+        definitions: [{ ...definition, role: 'data-quality' as const }],
+      },
+      {
+        ...snapshot,
+        definitions: [{ ...definition, path: 'additionalIndicators.other' }],
+      },
+    ])
+      expect(
+        matchesResearchEntryRules({ ...payload, featureSnapshot }, [rule]),
+      ).toBe(false);
   });
   it('validates frozen direction masks and blocks the current gate before evaluation', async () => {
     for (const directions of [['LONG', 'LONG'], ['OTHER'], null, 'LONG'])
