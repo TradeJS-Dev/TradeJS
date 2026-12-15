@@ -133,6 +133,18 @@ interface DecisionWindow {
   group?: { ends: Set<number> };
 }
 
+// A diagnostic observer may see estimates. They must not move the common
+// period end or fill gaps in a series bound to a signal's AI features.
+function allowReconstruction(plan: Plan, entry: Resolved) {
+  const { dataset, input, fields } = entry;
+  return (
+    plan.run.diagnostic === true &&
+    (input.mode === 'observe' ||
+      dataset.kind !== 'features' ||
+      !fields.some((key) => dataset.fields[key].ai))
+  );
+}
+
 async function decisionWindows(plan: Plan, t: number) {
   const groups = new Map<string, { ends: Set<number> }>();
   const result: DecisionWindow[] = [];
@@ -157,7 +169,7 @@ async function decisionWindows(plan: Plan, t: number) {
       t,
       t - ds.lookbackMs - ds.maxAgeMs,
       t,
-      plan.run.diagnostic === true,
+      allowReconstruction(plan, entry),
     );
     const ends = new Set(
       rows.flatMap((r) =>
@@ -234,7 +246,7 @@ async function project(
     // the right endpoint and exclude an unlock exactly at the decision.
     const from = ds.schedule ? t + 1 : (periodEnd ?? t) - ds.lookbackMs,
       to = periodEnd ?? t + (ds.lookaheadMs ?? 0) + (ds.schedule ? 1 : 0);
-    const diagnostic = plan.run.diagnostic === true;
+    const diagnostic = allowReconstruction(plan, entry);
     const discrete = ds.kind === 'features' && ds.discrete;
     const coverage = archive.coverage.filter(
       (c) =>
@@ -289,6 +301,7 @@ async function project(
     if (!discrete && providerGaps(coverage, from, to).length)
       return absent('partial', revisionHash);
     const reader = freeze({
+      mode: input.mode,
       asOf: t,
       subject,
       rows,

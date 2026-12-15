@@ -95,7 +95,7 @@ function dailyProject() {
     }
     module.exports.dataProviderEntries=[{id:'demo',apiVersion:1,datasets:[
       {...base,id:'demo.flow'},{...base,id:'demo.volume'},
-      {...base,id:'demo.live',observeOnly:false},
+      {...base,id:'demo.live',observeOnly:false,fields:{usd:{...base.fields.usd,ai:true}}},
       {...base,id:'demo.world',subject:{kind:'global'},globalViewOf:'demo.flow'}
     ]}]
   `,
@@ -467,6 +467,47 @@ it('never changes the date of an active feature when adding an observed series',
   expect(result.providers['demo.live'].periodEnd).toBe(20 * day);
   expect(result.decision.inputs['demo.volume'].periodEnd).toBe(19 * day);
   expect(result.signalDecision.inputs['demo.volume']).toBeUndefined();
+});
+it('keeps reconstructed periods out of active AI features even in diagnostic runs', async () => {
+  const root = dailyProject();
+  const archive = dailyArchive(20);
+  archive.rows[0].provenance = 'reconstructed';
+  jest.spyOn(db, 'readProviderArchive').mockResolvedValue(archive);
+  const live = { ...input, dataset: 'demo.live' };
+  const frame = async (mode: DataInput['mode']) =>
+    resolveDataFrame(
+      await createDataPlan(
+        root,
+        'SOLUSDT',
+        {
+          ...manifest,
+          contextRequirements: {
+            dataProviders: [{ ...live, fields: ['usd'] }],
+          },
+        },
+        {
+          inputs: [{ ...live, mode }],
+          snapshot: await snapshot(root),
+          diagnostic: true,
+        },
+      ),
+      20 * day,
+    );
+  const observed = await frame('observe');
+  expect(observed.decision.inputs[live.dataset].periodEnd).toBe(20 * day);
+  expect(observed.features).toEqual([]);
+  for (const mode of ['optional', 'required'] as const) {
+    const active = await frame(mode);
+    expect(active.providers[live.dataset]).toMatchObject({
+      periodEnd: 19 * day,
+      status: 'available',
+      values: { usd: 19 },
+    });
+  }
+  archive.coverage[0].provenance = 'reconstructed';
+  expect((await frame('required')).blocked).toBe(
+    'DATA_PROVIDER_UNAVAILABLE:demo.live',
+  );
 });
 it('validates daily windows and global views before collection', async () => {
   const catalog = await loadDataProviders(dailyProject());

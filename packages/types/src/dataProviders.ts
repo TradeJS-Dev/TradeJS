@@ -133,6 +133,8 @@ export type DataSubject =
   | { kind: 'symbol' }
   | { kind: 'mapped'; mappings: readonly DataMapping[] };
 export type DataReader = Readonly<{
+  /** Supplied by the host, never by provider parameters. */
+  mode?: DataInput['mode'];
   asOf: number;
   subject: string;
   rows: readonly DataObservation[];
