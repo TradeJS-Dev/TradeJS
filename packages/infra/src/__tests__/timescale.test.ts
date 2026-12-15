@@ -86,6 +86,20 @@ describe('timescale candle helpers', () => {
     );
   });
 
+  it('initializes one series index using the primary key without recreating the descending copy', async () => {
+    const query = jest.fn(async (_sql: string) => ({ rows: [] }));
+    jest.doMock('pg', () => ({ Pool: jest.fn(() => ({ query })) }));
+    const { getCandlesRange } = await import(
+      '@tradejs/infra/timescale/candles'
+    );
+    await getCandlesRange('bybit', 'BTCUSDT', 15, 1_000, 2_000);
+    const statements = query.mock.calls.map(([sql]) => sql).join('\n');
+    expect(statements).toContain(
+      'PRIMARY KEY (provider, symbol, interval, ts)',
+    );
+    expect(statements).not.toContain('candles_provider_symbol_interval_ts_idx');
+  });
+
   it('verifies candles without schema DDL in read-only replay mode', async () => {
     process.env.TRADEJS_TIMESCALE_READ_ONLY = 'true';
     const query = jest.fn((sql: string) => {

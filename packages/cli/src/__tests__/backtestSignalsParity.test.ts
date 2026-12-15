@@ -8,6 +8,12 @@ import {
   Test,
 } from '@tradejs/types';
 
+// All three paths must use the same fixture regardless of the local candle archive.
+jest.mock('@tradejs/infra/timescale/candles', () => ({
+  ...jest.requireActual('@tradejs/infra/timescale/candles'),
+  getReferenceCandlePrices: async () => [],
+}));
+
 const INTERVAL_MS = 15 * 60_000;
 const CURRENT_OPEN_TS = 1_700_000_100_000;
 const CURRENT_TS = CURRENT_OPEN_TS + 60_000;

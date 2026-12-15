@@ -9,6 +9,11 @@ import {
 import { fetchMlThreshold } from '@tradejs/infra/ml';
 import { getData } from '@tradejs/infra/redis';
 
+jest.mock('@tradejs/infra/timescale/candles', () => ({
+  ...jest.requireActual('@tradejs/infra/timescale/candles'),
+  getReferenceCandlePrices: async () => [],
+}));
+
 jest.mock('@tradejs/core/indicators', () => {
   const actual = jest.requireActual('@tradejs/core/indicators');
   return {

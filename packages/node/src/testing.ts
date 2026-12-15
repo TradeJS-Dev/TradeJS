@@ -877,7 +877,9 @@ export const testing: TestingBox = async (test) => {
       }
     }
 
-    return await session.result();
+    const result = await session.result();
+    progress.reportProfile(1);
+    return result;
   } finally {
     backtestHistory?.close();
   }
@@ -1038,6 +1040,7 @@ export const testingGroupInSharedCandleLoop = async (
       });
     }
 
+    progress.reportProfile(tests.length);
     return results;
   } finally {
     releaseStrategyIndicatorsReplayCache(sharedIndicatorsReplayKey);

@@ -44,12 +44,95 @@ const mockedDelay = delay as jest.MockedFunction<typeof delay>;
 describe('createTimescaleCachedKline', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedGetDataEdges.mockReset();
+    mockedGetKlineCandlesRange.mockReset();
     delete process.env.TIMESCALE_KLINE_RETRIES;
     delete process.env.TIMESCALE_KLINE_RETRY_DELAY_MS;
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it.each([0, -1, 1234])(
+    'reads explicit cache bounds directly and clamps start=%i at zero',
+    async (start) => {
+      const request = jest.fn();
+      const kline = createTimescaleCachedKline({
+        provider: 'bybit',
+        request,
+        intervalToMinutes: () => 15,
+      });
+      mockedGetKlineCandlesRange.mockResolvedValueOnce([]);
+
+      await expect(
+        kline({
+          symbol: 'ETHUSDT',
+          interval: '15',
+          start,
+          end: 9876,
+          cacheOnly: true,
+        }),
+      ).resolves.toEqual([]);
+      expect(mockedGetDataEdges).not.toHaveBeenCalled();
+      expect(mockedGetKlineCandlesRange).toHaveBeenCalledTimes(1);
+      expect(mockedGetKlineCandlesRange).toHaveBeenCalledWith(
+        'bybit',
+        'ETHUSDT',
+        15,
+        Math.max(start, 0),
+        9876,
+      );
+      expect(request).not.toHaveBeenCalled();
+      expect(mockedUpsertCandles).not.toHaveBeenCalled();
+    },
+  );
+
+  it('anchors the fallback window at the latest cached candle when start is omitted', async () => {
+    const intervalMs = 15 * 60_000;
+    mockedGetDataEdges.mockResolvedValueOnce({ min: 1, max: 4 * intervalMs });
+    mockedGetKlineCandlesRange.mockResolvedValueOnce([]);
+    const kline = createTimescaleCachedKline({
+      provider: 'bybit',
+      request: jest.fn(),
+      intervalToMinutes: () => 15,
+      cacheFallbackWindow: 2,
+    });
+    await kline({
+      symbol: 'ETHUSDT',
+      interval: '15',
+      end: 5 * intervalMs,
+      cacheOnly: true,
+    });
+    expect(mockedGetKlineCandlesRange).toHaveBeenCalledWith(
+      'bybit',
+      'ETHUSDT',
+      15,
+      2 * intervalMs,
+      5 * intervalMs,
+    );
+  });
+
+  it('retries a bounded cache read without fetching exchange data on failure', async () => {
+    const request = jest.fn();
+    const kline = createTimescaleCachedKline({
+      provider: 'bybit',
+      request,
+      intervalToMinutes: () => 15,
+    });
+    mockedGetKlineCandlesRange.mockRejectedValue(new Error('connection lost'));
+    await expect(
+      kline({
+        symbol: 'ETHUSDT',
+        interval: '15',
+        start: 0,
+        end: 9876,
+        cacheOnly: true,
+      }),
+    ).resolves.toEqual([]);
+    expect(mockedGetDataEdges).not.toHaveBeenCalled();
+    expect(mockedGetKlineCandlesRange).toHaveBeenCalledTimes(3);
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('reads cache using provider-aware Timescale queries', async () => {

@@ -22,9 +22,6 @@ CREATE TABLE IF NOT EXISTS candles (
 -- сделать hypertable
 SELECT create_hypertable('candles', 'ts', if_not_exists => TRUE, chunk_time_interval => interval '7 days');
 
-CREATE INDEX IF NOT EXISTS candles_provider_symbol_interval_ts_idx
-  ON candles (provider, symbol, interval, ts DESC);
-
 -- опционально: компрессия + ретеншн
 ALTER TABLE candles SET (
   timescaledb.compress,

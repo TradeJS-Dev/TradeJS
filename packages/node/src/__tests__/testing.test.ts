@@ -325,6 +325,45 @@ describe('testing backtest flow', () => {
     ).toBe(1);
   });
 
+  it.each([1, 2])(
+    'profiles %i compatible tests once per candle loop',
+    async (count) => {
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        TRADEJS_BACKTEST_PROFILE: '1',
+      });
+      const output = jest.spyOn(console, 'info').mockImplementation(() => {});
+      try {
+        const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
+        mockByBitConnector.kline.mockResolvedValue(data);
+        mockBinanceConnector.kline.mockResolvedValue(data);
+        mockCoinbaseConnector.kline.mockResolvedValue(data);
+        mockStrategy.mockResolvedValue('HOLD');
+        const tests = Array.from({ length: count }, (_, i) =>
+          createTest({ name: `ETH_suite_${i + 1}` }),
+        );
+        await testingGroupInSharedCandleLoop(tests);
+        expect(output).toHaveBeenCalledTimes(1);
+        const line = output.mock.calls[0][0];
+        expect(line).toMatch(/^backtest-profile /);
+        expect(
+          JSON.parse(line.slice('backtest-profile '.length)),
+        ).toMatchObject({
+          testCount: count,
+          totalCandles: 2,
+          symbol: 'ETHUSDT',
+          stageMs: {
+            'kline preload': expect.any(Number),
+            'strategy signal': expect.any(Number),
+          },
+        });
+      } finally {
+        output.mockRestore();
+        env.restore();
+      }
+    },
+  );
+
   it('does not discover instruments inside a backtest worker', async () => {
     const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
     mockByBitConnector.kline.mockResolvedValue(data);

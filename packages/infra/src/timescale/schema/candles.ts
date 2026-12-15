@@ -62,10 +62,6 @@ export const ensureCandlesSchema = async () => {
         )
       `);
       await pool.query(`
-        CREATE INDEX IF NOT EXISTS candles_provider_symbol_interval_ts_idx
-        ON candles (provider, symbol, interval, ts DESC)
-      `);
-      await pool.query(`
       ALTER TABLE candles
         ADD COLUMN IF NOT EXISTS taker_buy_base_volume double precision,
         ADD COLUMN IF NOT EXISTS taker_buy_quote_volume double precision,

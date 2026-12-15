@@ -274,12 +274,9 @@ export const runCandlesProviderMigration = async (
       summary.primaryKeyChanged = true;
     }
 
-    progress('Recreate provider-aware candle index');
+    // The verified primary key also supports backward scans for one series.
+    progress('Remove the legacy candle index');
     await db.query('DROP INDEX IF EXISTS candles_symbol_interval_ts_idx');
-    await db.query(
-      `CREATE INDEX IF NOT EXISTS candles_provider_symbol_interval_ts_idx
-         ON ${quotedTable} (provider, symbol, interval, ts DESC)`,
-    );
     summary.indexEnsured = true;
 
     progress('Update Timescale compression settings');

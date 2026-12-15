@@ -141,9 +141,6 @@ describe('runCandlesProviderMigration', () => {
       'DROP CONSTRAINT IF EXISTS candles_pkey': { rows: [] },
       'ADD CONSTRAINT candles_pkey': { rows: [] },
       'DROP INDEX IF EXISTS candles_symbol_interval_ts_idx': { rows: [] },
-      'CREATE INDEX IF NOT EXISTS candles_provider_symbol_interval_ts_idx': {
-        rows: [],
-      },
       "timescaledb.compress_segmentby = 'provider, symbol, interval'": {
         rows: [],
       },
@@ -158,6 +155,7 @@ describe('runCandlesProviderMigration', () => {
 
     expect(summary.providerBackfilledRows).toBe(42);
     expect(summary.primaryKeyChanged).toBe(true);
+    expect(summary.indexEnsured).toBe(true);
     expect(summary.pausedJobIds).toEqual([17]);
     expect(summary.decompressedChunks).toEqual([
       '_timescaledb_internal._hyper_1_1_chunk',
@@ -211,9 +209,6 @@ describe('runCandlesProviderMigration', () => {
       'ADD COLUMN IF NOT EXISTS provider text': { rows: [] },
       'ALTER COLUMN provider SET DEFAULT': { rows: [] },
       'DROP INDEX IF EXISTS candles_symbol_interval_ts_idx': { rows: [] },
-      'CREATE INDEX IF NOT EXISTS candles_provider_symbol_interval_ts_idx': {
-        rows: [],
-      },
       "timescaledb.compress_segmentby = 'provider, symbol, interval'": {
         rows: [],
       },

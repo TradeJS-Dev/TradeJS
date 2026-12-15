@@ -93,6 +93,22 @@ yarn runtime-parity -- --days 3
 yarn bot
 ```
 
+For a timing breakdown, set `TRADEJS_BACKTEST_PROFILE=1` and use one worker
+(`-p 1`). Each completed test or shared candle loop emits one
+`backtest-profile` JSON line. `elapsedMs` covers the worker's test, and
+`stageMs` sums timed operations such as candle loading, strategy evaluation
+and exit checks. Shared groups count their preload once. Remaining time
+includes work outside the timed operations. Use a separate wall clock for
+CLI startup and persistence.
+
+After upgrading all candle writers, run
+`psql -X -v ON_ERROR_STOP=1 -f sql/migrations/20261215_candles_series_index.sql`
+against the selected database during a quiet period. The primary key can
+serve both time directions for a fixed provider, symbol and interval.
+Older writers can recreate the extra index. Test the migration with
+`psql -X -f sql/tests/candles_series_index.sql` in an empty disposable
+TimescaleDB database.
+
 ## Telegram Notifications
 
 Telegram delivery uses per-user settings from the account drawer:

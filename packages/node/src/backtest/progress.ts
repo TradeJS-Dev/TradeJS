@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import type { BacktestSessionMonitor } from './contracts';
 
 type TestingProgressMessage = {
@@ -47,6 +48,7 @@ export const createBacktestProgress = ({
 }): BacktestSessionMonitor & {
   checkpoint(stage: string): void;
   setCandle(index: number, total: number): void;
+  reportProfile(testCount: number): void;
 } => {
   const startedAt = Date.now();
   let activeStageStartedAt = startedAt;
@@ -131,10 +133,41 @@ export const createBacktestProgress = ({
     });
   };
 
+  const profile = process.env.TRADEJS_BACKTEST_PROFILE === '1';
+  const profileStart = profile ? performance.now() : 0;
+  const stageMs: Record<string, number> = {};
+  const run = profile
+    ? async <T>(
+        stage: string,
+        action: () => Promise<T>,
+        limit: number | null,
+      ) => {
+        const start = performance.now();
+        const result = await runWithTimeout(stage, action, limit);
+        const duration = performance.now() - start;
+        stageMs[stage] = (stageMs[stage] ?? 0) + duration;
+        return result;
+      }
+    : runWithTimeout;
+
   return {
-    run: (stage, action) => runWithTimeout(stage, action, null),
-    runStrategy: (stage, action) =>
-      runWithTimeout(stage, action, strategyCandleTimeoutMs),
+    reportProfile: (testCount) => {
+      if (!profile) return;
+      const elapsedMs = performance.now() - profileStart;
+      console.info(
+        'backtest-profile ' +
+          JSON.stringify({
+            strategyName,
+            symbol,
+            testCount,
+            totalCandles,
+            elapsedMs,
+            stageMs,
+          }),
+      );
+    },
+    run: (stage, action) => run(stage, action, null),
+    runStrategy: (stage, action) => run(stage, action, strategyCandleTimeoutMs),
     contextStage: (stage) => {
       activeStageStartedAt = Date.now();
       emit(`${stage} context`, true);

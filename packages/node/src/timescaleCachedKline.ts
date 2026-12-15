@@ -240,30 +240,33 @@ export const createTimescaleCachedKline = ({
     const intervalMs = intervalMsOf(intMinutes);
 
     try {
-      const edges = await runTimescaleOperation(() =>
-        getDataEdges(provider, symbol, intMinutes),
-      );
-      let dataStart = edges.min;
-      let dataEnd = edges.max;
-
-      const { normStart, normEnd } = normalizeRangeToClosed(
-        intervalMs,
-        defaultStart,
-        defaultEnd,
-      );
-
+      // Planning the two unbounded edge queries touches every partition.
+      // Explicit cache bounds need neither edge, even when start is zero.
+      const edges =
+        cacheOnly && defaultStart != null && defaultEnd != null
+          ? undefined
+          : await runTimescaleOperation(() =>
+              getDataEdges(provider, symbol, intMinutes),
+            );
       if (cacheOnly) {
-        const base = edges.max ?? Date.now();
+        const base = edges?.max ?? Date.now();
         const s = Math.max(
           defaultStart ?? base - cacheFallbackWindow * intervalMs,
           0,
         );
         const e = defaultEnd ?? base;
-        const dbData = await runTimescaleOperation(() =>
+        return await runTimescaleOperation(() =>
           getKlineCandlesRange(provider, symbol, intMinutes, s, e),
         );
-        return dbData;
       }
+
+      let dataStart = edges?.min;
+      let dataEnd = edges?.max;
+      const { normStart, normEnd } = normalizeRangeToClosed(
+        intervalMs,
+        defaultStart,
+        defaultEnd,
+      );
 
       const needOlderData =
         defaultStart !== undefined &&
