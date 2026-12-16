@@ -19,6 +19,9 @@ import { scanMarket } from '../scan';
 import { combinations, discoverMarket, rankCombinations } from '../discover';
 import { missingIntervals, paginate, validatePage } from '../gaps';
 import { combinePages } from '../fill';
+import { createFold, measureFold, measurePeriod } from '../walkMeasure';
+import { walkMarket } from '../walk';
+import { perRegime } from '../walkGrid';
 
 const start = Date.UTC(2025, 0, 31),
   end = start + 3 * DAY;
@@ -99,6 +102,8 @@ it('rejects mixed command options and ambiguous dates before any export', async 
     ['discover', '--rules', 'missing.json'],
     ['fill', '--snapshot', 'latest'],
     ['discover', '--end', '2025-01-01'],
+    ['walk', '--rules', 'untrusted.json'],
+    ['walk', '--end', '2025-01-01'],
   ])
     await expect(main(options)).rejects.toThrow('research:market');
   const saved = process.env.TRADEJS_TIMESCALE_READ_ONLY;
@@ -335,7 +340,8 @@ native(
           const i = (timestamp - start) / M15;
           if (symbol === 'GAPUSDT' && i === -1) continue;
           const impulse = symbol === 'AAAUSDT' && [95, 171, 200].includes(i);
-          const close = symbol === 'AAAUSDT' && i === 96 ? 101 : 100;
+          const close =
+            symbol !== 'AAAUSDT' ? 100 : i === 96 ? 101 : i === 99 ? 102 : 100;
           rows.push({
             symbol,
             timestamp,
@@ -403,6 +409,49 @@ native(
     expect(scan.results[0].meanBps).toBeCloseTo(100);
     expect(scan.results[0].afterCostBps).toBeCloseTo(85);
     expect(scan.results[3].excessBps).toBeCloseTo(-100);
+    await expect(walkMarket(dir, dir, result.id, 15)).rejects.toThrow(
+      '1095-day',
+    );
+    const fold = await measureFold(dir, dataset, start, cutoff);
+    const original = createFold(start, cutoff),
+      context = createFold(start, cutoff);
+    await measurePeriod(
+      dir,
+      dataset,
+      start,
+      cutoff,
+      [
+        { group: 'base', horizon: 4, fold: original },
+        { group: 'context', horizon: 4, fold: context },
+      ],
+      true,
+    );
+    expect(original.rows).toBe(fold.rows);
+    expect(original.slots).toEqual(fold.slots);
+    expect(original.counts.filter((c) => c.signals)).toEqual(
+      fold.counts.filter((c) => c.signals),
+    );
+    // The first and fourth candles of month two use the previous month's
+    // turnover spike. The flat peers have no bodyStrength to compare against.
+    expect(context.counts[2 * perRegime + 3993]).toMatchObject({
+      signals: 2,
+      labeled: 2,
+      paired: 0,
+    });
+    // At 23:45 the turnover ratio is 4, volatility is 0 and the market is flat.
+    // The following bar opens in a new month. The later impulses are out of scope.
+    const event = fold.counts[2 * perRegime + 580];
+    expect(event).toMatchObject({
+      signals: 1,
+      labeled: 1,
+      paired: 1,
+      moments: 1,
+      aligned: 1,
+      control: 0,
+      placebo: 0,
+    });
+    expect(event.sum).toBeCloseTo(-200);
+    expect(event.sum).toBeCloseTo(scan.results[4].meanBps ?? NaN);
     const empty = await scanMarket(
       dir,
       join(dir, 'reports'),
