@@ -1350,8 +1350,10 @@ export const createStrategyAPI = <
     };
   const getBaseContext = () => {
     ensureBarCache();
-    const cacheKey = getCurrentIndicatorsCacheKey();
-    if (currentIndicatorsContextCache?.key === cacheKey) {
+    if (
+      currentIndicatorsContextCache &&
+      currentIndicatorsContextCache.key === getCurrentIndicatorsCacheKey()
+    ) {
       return currentIndicatorsContextCache.context.baseContext;
     }
     if (!indicatorsState?.latestSnapshot) {

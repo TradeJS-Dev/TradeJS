@@ -132,6 +132,16 @@ describe('createStrategyAPI', () => {
     expect(third.baseContext).toBe(nextBaseContext);
     expect(indicatorsState.onBar).toHaveBeenCalledTimes(2);
     expect(indicatorsState.snapshot).toHaveBeenCalledTimes(2);
+    // A replacement with the same timestamp must still invalidate the cache.
+    const corrected = { ...nextCandle, turnover: nextCandle.turnover + 1 };
+    data[data.length - 1] = corrected;
+    const correctedContext = { ...nextBaseContext, candle: corrected };
+    indicatorsState.snapshot.mockReturnValue({
+      ...nextIndicators,
+      baseContext: correctedContext,
+    });
+    expect(strategyApi.getBaseContext()).toBe(correctedContext);
+    expect(indicatorsState.snapshot).toHaveBeenCalledTimes(3);
   });
 
   it('loads and caches the decision base context once per closed candle', async () => {
@@ -235,9 +245,17 @@ describe('createStrategyAPI', () => {
       indicatorsState,
     });
 
+    const readTurnover = jest.fn(() => candle.turnover);
+    data[0] = {
+      ...candle,
+      get turnover() {
+        return readTurnover();
+      },
+    };
     await expect(strategyApi.getDecisionBaseContext()).resolves.toBe(
       baseContext,
     );
+    expect(readTurnover).not.toHaveBeenCalled();
     expect(indicatorsState.onBar).toHaveBeenCalledTimes(1);
     expect(indicatorsState.latestSnapshot).toHaveBeenCalledTimes(1);
     expect(indicatorsState.snapshot).not.toHaveBeenCalled();
