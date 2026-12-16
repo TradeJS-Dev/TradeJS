@@ -61,6 +61,30 @@ describe('strategy indicators state latestNumber', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  it.each(['BACKTEST', 'PARITY', 'CRON'])(
+    'keeps one snapshot reader across repeated %s indicator reads',
+    (env) => {
+      const controller = {
+        result: jest.fn(() => ({ correlation: [0.2] })),
+        latestNumber: jest.fn(() => 0.2),
+      };
+      (createIndicators as jest.Mock).mockReturnValue(controller);
+      const params = { env, data: [], btcData: [], sharedReplayKey: 'test' };
+      const state = createStrategyIndicatorsState(params);
+      const first = state.ensureInitializedWithCurrentBar().snapshot;
+      for (let i = 0; i < 100; i++) {
+        expect(state.latestNumber('correlation')).toBe(0.2);
+      }
+      expect(controller.result).not.toHaveBeenCalled();
+      expect(state.ensureInitializedWithCurrentBar().snapshot).toBe(first);
+      expect(state.snapshot()).toEqual({ correlation: [0.2] });
+      if (env !== 'CRON') {
+        const shared = createStrategyIndicatorsState(params);
+        expect(shared.ensureInitializedWithCurrentBar().snapshot).toBe(first);
+      }
+    },
+  );
+
   it('delegates latestNumber to the indicators controller without building snapshot', () => {
     const next = jest.fn();
     const result = jest.fn(() => ({ correlation: [0.1, 0.2] }));

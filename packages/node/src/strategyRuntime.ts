@@ -1050,13 +1050,13 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       appendCurrentMarketData(candle, btcCandle, options.ethCandle);
       const ethCandle = resolveEthCandle(candle, options.ethCandle);
       indicatorsState.setCurrentBar(candle, btcCandle, ethCandle);
-      const delayedEntrySignal = await flushPendingBacktestEntry(
-        candle,
-        btcCandle,
-        ethCandle,
-      );
-      if (delayedEntrySignal) {
-        return delayedEntrySignal;
+      if (pendingBacktestEntry) {
+        const delayedEntrySignal = await flushPendingBacktestEntry(
+          candle,
+          btcCandle,
+          ethCandle,
+        );
+        if (delayedEntrySignal) return delayedEntrySignal;
       }
       if (plan)
         frame = await resolveDataFrame(
@@ -1067,38 +1067,33 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         candle,
         btcCandle,
       };
-      const onBarHookCtx = getHookCtx();
-      const projectOnBarDecision = await applyProjectOnBarHooks({
-        hookCtx: onBarHookCtx,
-        market,
-      });
-
-      let decision: StrategyDecision;
-      let shouldInvokeAfterCoreDecisionHook = false;
-
-      if (projectOnBarDecision) {
-        decision = projectOnBarDecision;
-      } else {
-        const manifestOnBarDecision = await invokeHook<StrategyDecision | void>(
-          'onBar',
-          strategyManifest?.hooks?.onBar,
-          {
-            ctx: onBarHookCtx,
-            market,
-          },
-          { market },
-        );
-
-        if (isStrategyDecision(manifestOnBarDecision)) {
-          decision = manifestOnBarDecision;
-        } else {
-          decision =
-            options.coreDecisionOverride ?? (await core(candle, btcCandle));
-          shouldInvokeAfterCoreDecisionHook = true;
+      let barDecision: StrategyDecision | undefined;
+      if (projectHooks?.onBar || strategyManifest?.hooks?.onBar) {
+        const ctx = getHookCtx();
+        if (projectHooks?.onBar) {
+          barDecision = await applyProjectOnBarHooks({ hookCtx: ctx, market });
+        }
+        if (!barDecision && strategyManifest?.hooks?.onBar) {
+          const result = await invokeHook<StrategyDecision | void>(
+            'onBar',
+            strategyManifest.hooks.onBar,
+            { ctx, market },
+            { market },
+          );
+          if (isStrategyDecision(result)) barDecision = result;
         }
       }
 
-      if (shouldInvokeAfterCoreDecisionHook) {
+      const shouldInvokeAfterCoreDecisionHook = !barDecision;
+      let decision =
+        barDecision ??
+        options.coreDecisionOverride ??
+        (await core(candle, btcCandle));
+
+      if (
+        shouldInvokeAfterCoreDecisionHook &&
+        projectHooks?.afterCoreDecision
+      ) {
         const initialDecisionStrategyName =
           decision.kind === 'entry'
             ? decision.entryContext.strategy
@@ -1110,15 +1105,17 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         });
       }
 
-      const initialAfterBarDecisionStrategyName =
-        decision.kind === 'entry'
-          ? decision.entryContext.strategy
-          : strategyName;
-      decision = await applyProjectAfterBarDecisionHooks({
-        hookCtx: getHookCtx(initialAfterBarDecisionStrategyName),
-        market,
-        decision,
-      });
+      if (projectHooks?.afterBarDecision) {
+        const initialAfterBarDecisionStrategyName =
+          decision.kind === 'entry'
+            ? decision.entryContext.strategy
+            : strategyName;
+        decision = await applyProjectAfterBarDecisionHooks({
+          hookCtx: getHookCtx(initialAfterBarDecisionStrategyName),
+          market,
+          decision,
+        });
+      }
 
       const decisionStrategyName =
         decision.kind === 'entry'
@@ -1126,6 +1123,18 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
           : strategyName;
       const decisionManifest =
         resolveManifest(decisionStrategyName) ?? strategyManifest;
+      // Only a final skip can bypass the remaining observer callbacks.
+      // A replacement manifest still needs its policy profile validated.
+      if (
+        decision.kind === 'skip' &&
+        decisionManifest === strategyManifest &&
+        !decisionManifest?.hooks?.afterCoreDecision &&
+        !decisionManifest?.hooks?.afterBarDecision &&
+        !decisionManifest?.hooks?.onSkip &&
+        !projectHooks?.onSkip
+      ) {
+        return decision.code;
+      }
       const decisionHookCtx = getHookCtx(decisionStrategyName);
 
       if (shouldInvokeAfterCoreDecisionHook) {

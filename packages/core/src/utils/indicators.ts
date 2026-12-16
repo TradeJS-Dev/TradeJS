@@ -1483,7 +1483,7 @@ export const createIndicators = (
       smaObvValue == null ||
       !macdValue
     ) {
-      if (!runtimeOnly) {
+      if (indicatorPluginEntries.length) {
         computePluginSeries({
           prevCandle,
           correlation,
@@ -1609,12 +1609,9 @@ export const createIndicators = (
     applyIndicatorsToHistory(baseResult, pushIndicator);
     recordProfile('historyMs');
 
-    const pluginSeries = computePluginSeries({
-      ...baseResult,
-      candle,
-      prevCandle,
-      correlation,
-    });
+    const pluginSeries = indicatorPluginEntries.length
+      ? computePluginSeries({ ...baseResult, candle, prevCandle, correlation })
+      : undefined;
     recordProfile('pluginMs');
     let cachedBaseContext: BaseStrategyContextSnapshot | null = null;
 

@@ -29,7 +29,8 @@
   },
   "files": [
     "dist",
-    "proto"
+    "proto",
+    "sql"
   ],
   "exports": {
     "./dataProviders": {

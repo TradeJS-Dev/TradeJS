@@ -2401,6 +2401,25 @@ describe('strategyRuntime', () => {
     );
   });
 
+  it.each(['BACKTEST', 'PARITY', 'CRON'])(
+    'preserves consecutive skip reasons in %s and observes newly registered hooks',
+    async (ENV) => {
+      let bar = 0;
+      const core = jest.fn(() => ({ kind: 'skip', code: 'SKIP_' + ++bar }));
+      const { strategy } = await makeRuntime(core, { ENV, MAKE_ORDERS: false });
+      const run = (timestamp: number) =>
+        strategy({ timestamp } as any, { timestamp } as any);
+      expect(await run(1)).toBe('SKIP_1');
+      expect(await run(2)).toBe('SKIP_2');
+      const onSkip = jest.fn();
+      setStrategyManifestHooks('TrendLine', { onSkip });
+      expect(await run(3)).toBe('SKIP_3');
+      expect(onSkip).toHaveBeenCalledTimes(1);
+      expect(onSkip.mock.calls[0][0].decision.code).toBe('SKIP_3');
+      expect(core).toHaveBeenCalledTimes(3);
+    },
+  );
+
   it('calls onBar hook before core on every bar', async () => {
     const onBar = jest.fn(async () => {});
     const decisionFactory = jest.fn(() => ({

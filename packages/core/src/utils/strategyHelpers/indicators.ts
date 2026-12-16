@@ -75,7 +75,7 @@ type SnapshotController = IndicatorsController & {
 };
 
 type SharedReplayControllerState = {
-  controller: IndicatorsController | null;
+  controller: SnapshotController | null;
   appliedDataEnd: number;
   lastTimestamp: number | null;
   lastResult: ReturnType<IndicatorsController['next']> | undefined;
@@ -89,22 +89,9 @@ const canUseSharedReplayController = (env: string, sharedReplayKey?: string) =>
 const createSnapshotController = (
   value: IndicatorsController,
 ): SnapshotController => {
-  const nextSnapshot =
-    typeof (value as IndicatorsController & { snapshot?: unknown }).snapshot ===
-    'function'
-      ? (
-          value as IndicatorsController & {
-            snapshot: (options?: {
-              compact?: boolean;
-              limit?: number;
-            }) => ReturnType<IndicatorsController['result']>;
-          }
-        ).snapshot.bind(value)
-      : value.result.bind(value);
-
-  return Object.assign(value, {
-    snapshot: nextSnapshot,
-  });
+  // Adapt older controllers once. A replay controller may serve many readers.
+  if (typeof value.snapshot === 'function') return value;
+  return Object.assign(value, { snapshot: value.result.bind(value) });
 };
 
 export const releaseStrategyIndicatorsReplayCache = (keyPrefix: string) => {
@@ -183,15 +170,17 @@ export const createStrategyIndicatorsState = ({
         | null
         | undefined,
     ) =>
-      createIndicators(coinWindow, useBtcReference ? btcWindow : [], {
-        periods,
-        ethData: ethWindow,
-        btcBinanceData,
-        btcCoinbaseData,
-        pluginRegistryScope,
-        initialRuntimeState: state ?? undefined,
-        backtestHistory,
-      });
+      createSnapshotController(
+        createIndicators(coinWindow, useBtcReference ? btcWindow : [], {
+          periods,
+          ethData: ethWindow,
+          btcBinanceData,
+          btcCoinbaseData,
+          pluginRegistryScope,
+          initialRuntimeState: state ?? undefined,
+          backtestHistory,
+        }),
+      );
 
     if (startIndex <= replayStartIndex) {
       const dataWindow = data.slice(startIndex, endIndex);
@@ -235,7 +224,7 @@ export const createStrategyIndicatorsState = ({
           return existing;
         })()
       : null;
-  let controller: IndicatorsController | null = null;
+  let controller: SnapshotController | null = null;
   let appliedDataEnd = replayStartIndex;
   let currentBarPair:
     | {
@@ -398,14 +387,14 @@ export const createStrategyIndicatorsState = ({
           sharedReplayState.appliedDataEnd,
         );
       }
-      return createSnapshotController(sharedReplayState.controller);
+      return sharedReplayState.controller;
     }
 
     if (!controller) {
       controller = createController(appliedDataEnd);
     }
 
-    return createSnapshotController(controller);
+    return controller;
   };
 
   return {
