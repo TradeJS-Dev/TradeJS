@@ -65,8 +65,18 @@ const asStringOrNull = (value: unknown): string | null =>
 const SIGNAL_STRUCTURE_ZONES = [
   'srZones',
   'liquidityZones',
+  'liquidityTails',
   'structureZones',
 ] as const satisfies readonly (keyof BaseStrategyContextSnapshot['structure'])[];
+
+const SIGNAL_TAIL_ZONES = [
+  'activeCount',
+  'nearestBuyPressure',
+  'nearestSellPressure',
+  'activeRetestDirection',
+] as const satisfies readonly (keyof NonNullable<
+  BaseStrategyContextSnapshot['structure']['liquidityTails']
+>)[];
 
 const cloneSignalPayloadDataProperties = (
   value: unknown,
@@ -94,11 +104,18 @@ const cloneSignalPayloadDataProperties = (
     Object.getOwnPropertyDescriptors(objectValue),
   )) {
     if (!descriptor.enumerable) continue;
-    if ('value' in descriptor) {
-      clone[key] = cloneSignalPayloadDataProperties(descriptor.value, seen);
-    } else if (descriptor.get && materialize?.includes(key)) {
-      clone[key] = cloneSignalPayloadDataProperties(objectValue[key], seen);
-    }
+    if (
+      !('value' in descriptor) &&
+      !(descriptor.get && materialize?.includes(key))
+    )
+      continue;
+    const tailZones =
+      materialize === SIGNAL_STRUCTURE_ZONES && key === 'liquidityTails';
+    clone[key] = cloneSignalPayloadDataProperties(
+      'value' in descriptor ? descriptor.value : objectValue[key],
+      seen,
+      tailZones ? SIGNAL_TAIL_ZONES : undefined,
+    );
   }
 
   return clone;

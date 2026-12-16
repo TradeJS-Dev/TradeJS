@@ -150,7 +150,12 @@ it('preserves gate, feature coverage and rule ranking across eager and sparse co
         const snapshot = extract(reconstructed);
         expect(snapshot).toStrictEqual(extract(payload));
         // A shared omission would otherwise pass both the round-trip and mode comparisons.
-        for (const zone of ['srZones', 'liquidityZones', 'structureZones']) {
+        for (const zone of [
+          'srZones',
+          'liquidityZones',
+          'liquidityTails',
+          'structureZones',
+        ]) {
           expect(reconstructed.additionalIndicators).toHaveProperty(
             'baseContext.structure.' + zone,
           );

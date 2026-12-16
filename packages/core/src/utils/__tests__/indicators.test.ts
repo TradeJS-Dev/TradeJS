@@ -907,7 +907,12 @@ describe('utils indicators', () => {
     const expected = control.snapshot().baseContext?.structure;
     if (!earlier || !expected)
       throw new Error('missing structure after warmup');
-    const keys = ['srZones', 'liquidityZones', 'structureZones'] as const;
+    const keys = [
+      'srZones',
+      'liquidityZones',
+      'liquidityTails',
+      'structureZones',
+    ] as const;
     const frozen = keys.map((key) => expected[key]);
     for (let i = 240; i < 480; i++)
       live.next(makeCandle(i * INTERVAL_15M_MS, i));

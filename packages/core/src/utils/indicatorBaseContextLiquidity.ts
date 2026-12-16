@@ -1,4 +1,4 @@
-import type { Candle } from '@tradejs/types';
+import type { BaseStrategyContextSnapshot, Candle } from '@tradejs/types';
 import { calculateAtrSeries } from './indicatorBaseContextVolatility';
 import { safeDivide } from './indicatorMath';
 import {
@@ -210,36 +210,15 @@ export const buildLiquidityZonesContext = (
   };
 };
 
-export const buildLiquidityTailsContext = (
+type Tails = NonNullable<
+  BaseStrategyContextSnapshot['structure']['liquidityTails']
+>;
+
+const buildTailZones = (
   candles: Candle[],
   price: number,
   atr: number | null,
-) => {
-  const emptyTailZone = {
-    top: null,
-    bottom: null,
-    mid: null,
-    touches: null,
-    ageBars: null,
-    distanceAtr: null,
-  };
-  const empty = {
-    activeCount: 0,
-    nearestBuyPressure: { ...emptyTailZone },
-    nearestSellPressure: { ...emptyTailZone },
-    currentTail: {
-      side: null,
-      wickAtr: null,
-      wickBodyRatio: null,
-      dominance: null,
-    },
-    activeRetestDirection: null,
-  };
-
-  if (candles.length === 0) {
-    return empty;
-  }
-
+): Omit<Tails, 'currentTail'> => {
   const zones: LiquidityTailZoneSnapshot[] = [];
   const atrSeries = calculateAtrSeries(candles, LIQUIDITY_TAIL_ATR_LENGTH);
   let lastFireIndex = -Infinity;
@@ -340,19 +319,12 @@ export const buildLiquidityTailsContext = (
       nearestSell = zone;
     }
   }
-  const topShadow = current.high - Math.max(current.open, current.close);
-  const bottomShadow = Math.min(current.open, current.close) - current.low;
-  const body = Math.max(Math.abs(current.close - current.open), 1e-9);
   const activeRetestDirection =
     nearestBuy != null && current.low <= nearestBuy.top
       ? 'LONG'
       : nearestSell != null && current.high >= nearestSell.bottom
         ? 'SHORT'
         : null;
-  const dominantUpper = topShadow > bottomShadow;
-  const dominantWick = dominantUpper ? topShadow : bottomShadow;
-  const oppositeWick = dominantUpper ? bottomShadow : topShadow;
-
   return {
     activeCount,
     nearestBuyPressure: {
@@ -377,12 +349,66 @@ export const buildLiquidityTailsContext = (
         atr,
       ),
     },
+    activeRetestDirection,
+  };
+};
+
+export const buildLiquidityTailsContext = (
+  candles: Candle[],
+  price: number,
+  atr: number | null,
+): Tails => {
+  const current = candles[candles.length - 1];
+  if (!current) {
+    const empty = {
+      top: null,
+      bottom: null,
+      mid: null,
+      touches: null,
+      ageBars: null,
+      distanceAtr: null,
+    };
+    return {
+      activeCount: 0,
+      nearestBuyPressure: { ...empty },
+      nearestSellPressure: { ...empty },
+      currentTail: {
+        side: null,
+        wickAtr: null,
+        wickBodyRatio: null,
+        dominance: null,
+      },
+      activeRetestDirection: null,
+    };
+  }
+  // Inspecting the latest wick needs neither the ATR series nor zone retests.
+  let zones: ReturnType<typeof buildTailZones> | undefined;
+  const history = () => (zones ??= buildTailZones(candles, price, atr));
+  const topShadow = current.high - Math.max(current.open, current.close);
+  const bottomShadow = Math.min(current.open, current.close) - current.low;
+  const body = Math.max(Math.abs(current.close - current.open), 1e-9);
+  const dominantUpper = topShadow > bottomShadow;
+  const dominantWick = dominantUpper ? topShadow : bottomShadow;
+  const oppositeWick = dominantUpper ? bottomShadow : topShadow;
+
+  return {
+    get activeCount() {
+      return history().activeCount;
+    },
+    get nearestBuyPressure() {
+      return history().nearestBuyPressure;
+    },
+    get nearestSellPressure() {
+      return history().nearestSellPressure;
+    },
     currentTail: {
       side: dominantWick <= 0 ? null : dominantUpper ? 'upper' : 'lower',
       wickAtr: safeDivide(dominantWick, atr),
       wickBodyRatio: safeDivide(dominantWick, body),
       dominance: safeDivide(dominantWick, oppositeWick || null),
     },
-    activeRetestDirection,
+    get activeRetestDirection() {
+      return history().activeRetestDirection;
+    },
   };
 };

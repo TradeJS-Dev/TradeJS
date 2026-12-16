@@ -576,11 +576,9 @@ export const buildBaseContextSnapshot = ({
       const close = candle.close;
       const previousClose = prevCandle?.close ?? null;
       const liquidityWindow = candlesHistory.slice(-180);
-      const liquidityTails = buildLiquidityTailsContext(
-        liquidityWindow,
-        close,
-        atr,
-      );
+      let liquidityTails:
+        | ReturnType<typeof buildLiquidityTailsContext>
+        | undefined;
       let srZones: ReturnType<typeof buildSrZonesContext> | undefined;
       let liquidityZones:
         | ReturnType<typeof buildLiquidityZonesContext>
@@ -651,7 +649,13 @@ export const buildBaseContextSnapshot = ({
             atr,
           ));
         },
-        liquidityTails,
+        get liquidityTails() {
+          return (liquidityTails ??= buildLiquidityTailsContext(
+            liquidityWindow,
+            close,
+            atr,
+          ));
+        },
         get structureZones() {
           return (structureZonesContext ??= buildStructureZonesContext(
             swingContext,

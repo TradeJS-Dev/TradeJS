@@ -864,6 +864,9 @@ describe('buildStrategySignal', () => {
       get liquidityZones() {
         return zones.liquidityZones;
       },
+      get liquidityTails() {
+        return zones.liquidityTails;
+      },
       get structureZones() {
         return zones.structureZones;
       },
@@ -970,9 +973,16 @@ describe('buildStrategySignal', () => {
     expect(saved).toMatchObject({
       srZones: zones.srZones,
       liquidityZones: zones.liquidityZones,
+      liquidityTails: zones.liquidityTails,
       structureZones: zones.structureZones,
     });
     expect(saved).not.toHaveProperty('unrelated');
+    expect(saved?.liquidityTails?.nearestBuyPressure).not.toBe(
+      zones.liquidityTails?.nearestBuyPressure,
+    );
+    expect(JSON.parse(JSON.stringify(saved?.liquidityTails))).toStrictEqual(
+      zones.liquidityTails,
+    );
     expect(saved?.srZones?.levels).not.toBe(zones.srZones.levels);
     expect(reads).toEqual({
       regime: 1,
