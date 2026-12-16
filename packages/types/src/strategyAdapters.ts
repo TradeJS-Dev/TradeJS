@@ -24,6 +24,7 @@ export interface AiPayload {
     direction: Signal['direction'];
     timestamp: Signal['timestamp'];
     strategy: Signal['strategy'];
+    policyProfileId?: Signal['policyProfileId'];
     prices: {
       currentPrice: Signal['prices']['currentPrice'];
       takeProfitPrice: Signal['prices']['takeProfitPrice'];

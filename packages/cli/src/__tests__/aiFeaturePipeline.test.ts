@@ -2,7 +2,10 @@ import type { AiFeatureDefinition, AiPayload, Signal } from '@tradejs/types';
 import { projectAiFeatures } from '@tradejs/core/aiFeatures';
 import { collectAiPocketFeatureSnapshot } from '../lib/aiPocketSearch/features';
 import { extractSignalFromAiDatasetRow } from '../lib/aiTrainDataset';
-import { buildAiPayload as buildAiPayloadByStrategy } from '@tradejs/node/ai';
+import {
+  buildAiPayload as buildAiPayloadByStrategy,
+  runAiPromptLocal,
+} from '@tradejs/node/ai';
 import {
   registerStrategyEntries,
   resetStrategyRegistryCache,
@@ -57,6 +60,51 @@ const signal = (): Signal => ({
 beforeEach(() =>
   mockManifest.mockReturnValue({ name: 'Fixture', aiFeatures: [d] }),
 );
+it('keeps the active profile and gate decision through serialized exports', async () => {
+  resetStrategyRegistryCache();
+  registerStrategyEntries([
+    {
+      manifest: {
+        name: 'Fixture',
+        aiAdapter: {
+          postProcessLocalAnalysis: () => ({ direction: null, quality: 2 }),
+        },
+        policyProfiles: [
+          {
+            id: 'crypto',
+            aiAdapter: {
+              postProcessLocalAnalysis: () => ({
+                direction: 'LONG',
+                quality: 5,
+              }),
+            },
+          },
+        ],
+      },
+      defaults: {},
+      parseConfig: () => ({}),
+      createCore: jest.fn(),
+    },
+  ]);
+  const original = { ...signal(), policyProfileId: 'crypto' };
+  const payload = buildAiPayloadByStrategy(original);
+  const restored = extractSignalFromAiDatasetRow({
+    signalId: original.signalId,
+    strategyName: original.strategy,
+    symbol: original.symbol,
+    direction: original.direction,
+    timestamp: original.timestamp,
+    profit: -1,
+    payload: JSON.parse(JSON.stringify(payload)),
+  });
+  const expected = await runAiPromptLocal(original);
+  expect(expected).toMatchObject({ direction: 'LONG', quality: 5 });
+  expect(await runAiPromptLocal(restored)).toEqual(expected);
+  expect(restored.policyProfileId).toBe('crypto');
+  expect(buildAiPayloadByStrategy(signal()).signal).not.toHaveProperty(
+    'policyProfileId',
+  );
+});
 it('preserves untrimmed registered features through export and native dataset reconstruction', () => {
   const s = signal();
   const payload = buildAiPayloadByStrategy(s);

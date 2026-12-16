@@ -83,8 +83,19 @@ const getSignalAiAdapter = (signal: Signal) =>
 export const buildAiPayloadByStrategy = (signal: Signal): AiPayload => {
   const basePayload = buildBaseAiPayload(signal);
   const adapter = getSignalAiAdapter(signal);
-  const payload =
+  const adapted =
     adapter.buildPayload?.({ signal, basePayload }) ?? basePayload;
+  // The profile selects the adapter again when the dataset is replayed.
+  const payload =
+    signal.policyProfileId && adapted.signal
+      ? {
+          ...adapted,
+          signal: {
+            ...adapted.signal,
+            policyProfileId: signal.policyProfileId,
+          },
+        }
+      : adapted;
   const custom = getStrategyManifest(signal.strategy)?.aiFeatures ?? [];
   const frozen = signal.aiFeatureReplay?.snapshot;
   if (frozen) validateAiFeatureSnapshot(frozen);

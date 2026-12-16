@@ -337,6 +337,11 @@ export const getDeterministicAiGateContext = (
 
 // Keep new deterministic-gate inputs out of the default LLM prompt.
 const buildAiPromptPayload = (payload: AiPayload) => {
+  // Routing metadata belongs in the export, not in the model prompt.
+  if (payload.signal?.policyProfileId !== undefined) {
+    const { policyProfileId: _profile, ...signal } = payload.signal;
+    payload = { ...payload, signal };
+  }
   const source = asRecord(payload.additionalIndicators);
   const snapshot = payload.featureSnapshot;
   const definitions = snapshot?.definitions.filter(
