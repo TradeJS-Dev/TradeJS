@@ -120,6 +120,7 @@ const buildReplayEvaluation = ({
     evaluationId: `${signal.signalId || test.testId}:${test.strategyName}:${test.symbol}:${signalTimestamp}`,
     userName: test.userName,
     strategy: signal.strategy || test.strategyName,
+    ...(signal.policyProfileId && { policyProfileId: signal.policyProfileId }),
     symbol: signal.symbol || test.symbol,
     interval: signal.interval || interval,
     timestamp: signalTimestamp,
@@ -214,6 +215,10 @@ export const createBacktestSession = async ({
         },
       }
     : undefined;
+  const config: Test['strategyConfig'] = {
+    ...test.strategyConfig,
+    INTERVAL: test.interval ?? interval,
+  };
   const strategy = (await monitor.run('strategy init', () =>
     strategyCreator({
       userName: test.userName,
@@ -225,7 +230,10 @@ export const createBacktestSession = async ({
       accountId: test.accountId,
       deploymentId: test.deploymentId,
       policyProfileId: test.policyProfileId,
-      config: { ...test.strategyConfig, INTERVAL: test.interval ?? interval },
+      config,
+      ...(config.ENV === 'PARITY' && {
+        runtimeConfigSnapshot: { userConfig: config },
+      }),
       symbol: test.symbol,
       data:
         backtestHistory?.candles(preparedData.prevData) ??

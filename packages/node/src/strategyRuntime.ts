@@ -389,6 +389,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
     const strategyConfig = { ...config };
     delete strategyConfig.RECORD_RUNTIME_TRADES;
     delete strategyConfig.SIMULATE_ORDERS;
+    delete strategyConfig.REPLAY_RECOMPUTE_GATE;
     const hookBase = {
       connector,
       strategyName,
@@ -1425,6 +1426,8 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             direction: signal.direction,
             env,
             ai: runtime.ai,
+            recomputeGate:
+              env === 'PARITY' && config.REPLAY_RECOMPUTE_GATE === true,
           });
         } catch (error) {
           await notifyRuntimeError({

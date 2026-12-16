@@ -184,15 +184,24 @@ export const enrichSignalWithAi = async ({
   direction,
   env,
   ai,
+  recomputeGate = false,
 }: Pick<
   EnrichSignalWithMlAiParams,
   'signal' | 'userName' | 'symbol' | 'direction' | 'env' | 'ai'
->): Promise<number | undefined> => {
+> & { recomputeGate?: boolean }): Promise<number | undefined> => {
+  if (
+    recomputeGate &&
+    (env !== 'PARITY' || ai?.mode !== 'gate' || ai.enabled === false)
+  ) {
+    throw new Error(
+      'Independent gate replay requires an enabled local gate in PARITY mode',
+    );
+  }
   if (ai?.enabled === false) {
     return undefined;
   }
 
-  if (env === 'PARITY') {
+  if (env === 'PARITY' && !recomputeGate) {
     const replayAnalysis = findReplayAiAnalysis({ signal, direction, ai });
     if (replayAnalysis) {
       signal.aiAnalysis = replayAnalysis;

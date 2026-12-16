@@ -286,6 +286,48 @@ describe('strategyHelpers/runtime enrichSignalWithMlAi', () => {
     expect(mockAskAI).not.toHaveBeenCalled();
   });
 
+  it('recomputes a rejection even if a matching approval was recorded', async () => {
+    const enrichedSignal = { ...signal };
+    mockRunAiPromptLocal.mockResolvedValue({ direction: null, quality: 2 });
+    const quality = await enrichSignalWithAi({
+      signal: enrichedSignal,
+      symbol: 'ETHUSDT',
+      direction: 'LONG',
+      env: 'PARITY',
+      recomputeGate: true,
+      ai: {
+        enabled: true,
+        mode: 'gate',
+        replayAnalyses: [
+          {
+            symbol: 'ETHUSDT',
+            direction: 'LONG',
+            timestamp: 1,
+            analysis: { direction: 'LONG', quality: 5 },
+          },
+        ],
+      },
+    });
+    expect(quality).toBe(0);
+    expect(enrichedSignal.aiAnalysis).toEqual({ direction: null, quality: 2 });
+    expect(mockRunAiPromptLocal).toHaveBeenCalledTimes(1);
+    expect(mockAskAI).not.toHaveBeenCalled();
+  });
+
+  it('never falls back to a model for an independent gate comparison', async () => {
+    await expect(
+      enrichSignalWithAi({
+        signal: { ...signal },
+        symbol: 'ETHUSDT',
+        direction: 'LONG',
+        env: 'PARITY',
+        recomputeGate: true,
+        ai: { enabled: true, mode: 'llm' },
+      }),
+    ).rejects.toThrow('enabled local gate');
+    expect(mockAskAI).not.toHaveBeenCalled();
+  });
+
   it('uses replay AI snapshot in PARITY env without calling provider', async () => {
     const enrichedSignal = { ...signal };
 

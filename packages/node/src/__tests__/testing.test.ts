@@ -290,6 +290,27 @@ describe('testing backtest flow', () => {
     ).rejects.toThrow('no start');
   });
 
+  it('supplies the resolved parity config to the strategy without loading live settings', async () => {
+    const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
+    mockByBitConnector.kline.mockResolvedValue(data);
+    mockBinanceConnector.kline.mockResolvedValue(data);
+    mockCoinbaseConnector.kline.mockResolvedValue(data);
+    mockStrategy.mockResolvedValue('HOLD');
+    await testing(
+      createTest({
+        strategyConfig: { ENV: 'PARITY', AI_MODE: 'gate' },
+        interval: '15',
+      }),
+    );
+    expect(mockStrategyCreator).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeConfigSnapshot: {
+          userConfig: { ENV: 'PARITY', AI_MODE: 'gate', INTERVAL: '15' },
+        },
+      }),
+    );
+  });
+
   it('calls checkExits for each test candle', async () => {
     const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
     mockByBitConnector.kline.mockResolvedValue(data);

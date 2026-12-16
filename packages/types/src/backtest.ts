@@ -126,6 +126,8 @@ export type BacktestDetectorOptimizedStrategy = Strategy & {
 export type BacktestPriceMode = 'mid' | 'close' | 'open';
 
 export interface StrategyConfig {
+  /** Reject external AI and ignore archived approvals during independent gate verification. */
+  REPLAY_RECOMPUTE_GATE?: boolean;
   PORTFOLIO_POLICY?: import('./portfolio').PortfolioPolicyConfig;
   RESEARCH_ENTRY_POLICY?: import('./research').ResearchEntryPolicy;
   JEV?: JevConfig;

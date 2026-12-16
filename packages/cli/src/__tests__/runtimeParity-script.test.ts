@@ -561,6 +561,152 @@ describe('runtime parity script', () => {
     logSpy.mockRestore();
   });
 
+  it('checks a rejected gate on the exact Project revision without injecting a recorded result', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const startTime = 1_700_000_000_000;
+    const deployment = {
+      deploymentId: 'live',
+      deploymentCompositionId: 'dc1:fixture',
+      declaration: { accountId: 'default', connectorName: 'bybit' },
+      strategies: [
+        {
+          strategyName: 'Fixture',
+          strategyRevision: 'sr1:fixture',
+          interval: '60',
+          universe: 'crypto',
+          strategyConfig: {
+            AI_MODE: 'gate',
+            AI_ENABLED: true,
+            MIN_AI_QUALITY: 4,
+            AI_REPLAY_ANALYSES: [{}],
+          },
+        },
+      ],
+    };
+    jest.doMock('@tradejs/node/runtimeStrategies', () => ({
+      resolveRuntimeComposition: async () => ({ deployments: [deployment] }),
+    }));
+    try {
+      const {
+        mod,
+        testing,
+        loadRuntimeSignalEvaluations,
+        getData,
+        releaseTestingSymbolCache,
+      } = await setupRuntimeParityModule({
+        recomputeGate: true,
+        startTime,
+        endTime: startTime + 86400000,
+      });
+      const event: RuntimeSignalEvaluationRecord = {
+        evaluationId: 'sample',
+        userName: 'root',
+        strategy: 'Fixture',
+        symbol: 'SOLUSDT',
+        deploymentId: 'live',
+        accountId: 'default',
+        interval: '60',
+        timestamp: startTime + 3600000,
+        evaluatedAt: startTime + 7200000,
+        status: 'signal',
+        direction: 'LONG',
+        orderStatus: 'skipped',
+        policyProfileId: 'crypto',
+        aiAnalysis: { direction: null, quality: 2 },
+        runtimeLineage: {
+          schemaVersion: 3,
+          strategyRevision: 'sr1:fixture',
+          deploymentCompositionId: 'dc1:fixture',
+          strategyPackageVersion: '1',
+          strategyDependencyVersions: {},
+          runtimePackageVersion: '1',
+        },
+      };
+      loadRuntimeSignalEvaluations.mockResolvedValue([
+        {
+          ...event,
+          timestamp: startTime,
+          status: 'skip',
+          policyProfileId: undefined,
+          aiAnalysis: undefined,
+        },
+        event,
+      ]);
+      testing.mockResolvedValue({ inlineReplaySignalEvaluations: [event] });
+      await mod.runtimeParity();
+      expect(getData).not.toHaveBeenCalled();
+      expect(testing).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'default',
+          deploymentId: 'live',
+          interval: '60',
+          collectReplaySignalEvaluations: true,
+          strategyConfig: expect.objectContaining({
+            ENV: 'PARITY',
+            REPLAY_RECOMPUTE_GATE: true,
+            AI_REPLAY_ANALYSES: [],
+            RECORD_RUNTIME_TRADES: false,
+          }),
+        }),
+      );
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('recorded=1, recomputed=1, differences=0'),
+      );
+      testing.mockResolvedValue({
+        inlineReplaySignalEvaluations: [
+          { ...event, aiAnalysis: { direction: 'LONG', quality: 5 } },
+        ],
+      });
+      await expect(mod.runtimeParity()).rejects.toThrow('differences=1');
+      expect(releaseTestingSymbolCache).toHaveBeenCalledTimes(2);
+      testing.mockResolvedValue({ inlineReplaySignalEvaluations: [] });
+      await expect(mod.runtimeParity()).rejects.toThrow(
+        'Missing replay evaluations',
+      );
+      testing.mockResolvedValue({
+        inlineReplaySignalEvaluations: [event, event],
+      });
+      await expect(mod.runtimeParity()).rejects.toThrow(
+        'Ambiguous gate evidence',
+      );
+      testing.mockResolvedValue({
+        inlineReplaySignalEvaluations: [{ ...event, aiAnalysis: undefined }],
+      });
+      await expect(mod.runtimeParity()).rejects.toThrow(
+        'Missing gate evidence',
+      );
+      testing.mockResolvedValue({
+        inlineReplaySignalEvaluations: [
+          { ...event, timestamp: event.timestamp + 1 },
+        ],
+      });
+      await expect(mod.runtimeParity()).rejects.toThrow('differences=2');
+      for (const changed of [
+        { status: 'skip' },
+        { policyProfileId: 'alternate' },
+        { aiAnalysis: { ...event.aiAnalysis, direction: 'LONG' } },
+        { aiAnalysis: { ...event.aiAnalysis, gateDecision: 'approved' } },
+      ]) {
+        testing.mockResolvedValue({
+          inlineReplaySignalEvaluations: [{ ...event, ...changed }],
+        });
+        await expect(mod.runtimeParity()).rejects.toThrow('differences=1');
+      }
+      loadRuntimeSignalEvaluations.mockResolvedValue([
+        { ...event, strategyRevision: 'sr1:other' },
+      ]);
+      await expect(mod.runtimeParity()).rejects.toThrow(
+        'Incompatible gate replay',
+      );
+      loadRuntimeSignalEvaluations.mockResolvedValue([]);
+      await expect(mod.runtimeParity()).rejects.toThrow(
+        'No comparable gate decisions',
+      );
+    } finally {
+      jest.dontMock('@tradejs/node/runtimeStrategies');
+    }
+  });
+
   it('injects AI replay snapshots from runtime signal evaluations', async () => {
     const logSpy = jest
       .spyOn(console, 'log')

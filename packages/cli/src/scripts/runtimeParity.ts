@@ -57,6 +57,7 @@ import {
   type ReplayTarget,
 } from '../lib/runtimeParity/targets';
 import { loadRuntimeParityEvidence } from '../lib/runtimeParity/evidence';
+import { verifyGateReplay } from '../lib/runtimeParity/gateReplay';
 import { analyzeRuntimeParity } from '../lib/runtimeParity/analysis';
 import {
   buildRuntimeParityMessage,
@@ -113,6 +114,11 @@ args.option(
   'Force runtime AI/ML gates for all replay targets. Runtime-gated configs are replayed with gates by default.',
   false,
 );
+args.option(
+  'recomputeGate',
+  'Independently verify recorded local gate decisions from cached candles and the matching Project composition. Fails on differences or missing evidence.',
+  false,
+);
 args.option(['N', 'notify'], 'Send parity summary to Telegram', false);
 args.option(['D', 'details'], 'Print unmatched entry details (capped)', false);
 
@@ -137,6 +143,7 @@ type RuntimeParityCliFlags = {
   toleranceBars?: unknown;
   fullUniverse?: boolean;
   runtimeGates?: boolean;
+  recomputeGate?: boolean;
   notify?: boolean;
   details?: boolean;
 };
@@ -375,10 +382,6 @@ export const runtimeParity = async () => {
   let replayErrors: ReplayError[] = [];
 
   try {
-    const parityConnector = await createConnector({
-      userName: flags.user,
-      connectorName,
-    });
     const { runtimeTrades, runtimeSignals, runtimeSignalEvaluations } =
       await loadRuntimeParityEvidence(
         {
@@ -393,6 +396,22 @@ export const runtimeParity = async () => {
           loadRuntimeSignalEvaluations,
         },
       );
+    if (flags.recomputeGate) {
+      console.log(
+        await verifyGateReplay({
+          projectRoot,
+          userName: flags.user,
+          connectorName,
+          window,
+          evaluations: runtimeSignalEvaluations,
+        }),
+      );
+      return;
+    }
+    const parityConnector = await createConnector({
+      userName: flags.user,
+      connectorName,
+    });
     const connectorSymbols = requestedSymbols.length
       ? requestedSymbols
       : await getTickers(parityConnector);
