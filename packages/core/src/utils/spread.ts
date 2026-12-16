@@ -1,5 +1,10 @@
 import type { DerivativesInterval, SpreadRow } from '@tradejs/types';
 import { toFiniteNumber } from './derivativesFeatureUtils';
+import {
+  appendRollingSum,
+  createRollingSum,
+  rollingValues,
+} from './rollingSum';
 
 type SpreadValue = number | null | undefined;
 
@@ -24,47 +29,6 @@ const toFiniteSpread = (value: SpreadValue): number | null => {
   return Number.isFinite(num) ? num : null;
 };
 
-export const createSpreadSmoother = (window = DEFAULT_SPREAD_WINDOW) => {
-  const binanceWindow: number[] = [];
-  const coinbaseWindow: number[] = [];
-  let binanceSum = 0;
-  let coinbaseSum = 0;
-
-  const next = (params: {
-    binancePrice?: SpreadValue;
-    coinbasePrice?: SpreadValue;
-    fallbackSpread?: SpreadValue;
-  }): number | null => {
-    const binance = toFinitePrice(params.binancePrice);
-    const coinbase = toFinitePrice(params.coinbasePrice);
-
-    if (binance != null && coinbase != null) {
-      binanceWindow.push(binance);
-      coinbaseWindow.push(coinbase);
-      binanceSum += binance;
-      coinbaseSum += coinbase;
-
-      if (binanceWindow.length > window) {
-        binanceSum -= binanceWindow.shift() ?? 0;
-        coinbaseSum -= coinbaseWindow.shift() ?? 0;
-      }
-    }
-
-    let spread = toFiniteSpread(params.fallbackSpread);
-    if (binanceWindow.length > 0 && coinbaseWindow.length > 0) {
-      const avgBinance = binanceSum / binanceWindow.length;
-      const avgCoinbase = coinbaseSum / coinbaseWindow.length;
-      if (Number.isFinite(avgBinance) && avgBinance > 0) {
-        spread = (avgCoinbase - avgBinance) / avgBinance;
-      }
-    }
-
-    return toFiniteSpread(spread);
-  };
-
-  return { next };
-};
-
 export type SpreadSmootherState = {
   binanceWindow: number[];
   coinbaseWindow: number[];
@@ -76,16 +40,14 @@ export const createSerializableSpreadSmoother = (
   window = DEFAULT_SPREAD_WINDOW,
   state?: Partial<SpreadSmootherState>,
 ) => {
-  const binanceWindow = [...(state?.binanceWindow ?? [])];
-  const coinbaseWindow = [...(state?.coinbaseWindow ?? [])];
-  let binanceSum =
-    typeof state?.binanceSum === 'number'
-      ? state.binanceSum
-      : binanceWindow.reduce((acc, value) => acc + value, 0);
-  let coinbaseSum =
-    typeof state?.coinbaseSum === 'number'
-      ? state.coinbaseSum
-      : coinbaseWindow.reduce((acc, value) => acc + value, 0);
+  const binanceWindow = createRollingSum(window, {
+    values: state?.binanceWindow,
+    sum: state?.binanceSum,
+  });
+  const coinbaseWindow = createRollingSum(window, {
+    values: state?.coinbaseWindow,
+    sum: state?.coinbaseSum,
+  });
 
   const next = (params: {
     binancePrice?: SpreadValue;
@@ -96,21 +58,15 @@ export const createSerializableSpreadSmoother = (
     const coinbase = toFinitePrice(params.coinbasePrice);
 
     if (binance != null && coinbase != null) {
-      binanceWindow.push(binance);
-      coinbaseWindow.push(coinbase);
-      binanceSum += binance;
-      coinbaseSum += coinbase;
-
-      if (binanceWindow.length > window) {
-        binanceSum -= binanceWindow.shift() ?? 0;
-        coinbaseSum -= coinbaseWindow.shift() ?? 0;
-      }
+      const evict = binanceWindow.values.length + 1 > window;
+      appendRollingSum(binanceWindow, binance, evict);
+      appendRollingSum(coinbaseWindow, coinbase, evict);
     }
 
     let spread = toFiniteSpread(params.fallbackSpread);
-    if (binanceWindow.length > 0 && coinbaseWindow.length > 0) {
-      const avgBinance = binanceSum / binanceWindow.length;
-      const avgCoinbase = coinbaseSum / coinbaseWindow.length;
+    if (binanceWindow.values.length > 0 && coinbaseWindow.values.length > 0) {
+      const avgBinance = binanceWindow.sum / binanceWindow.values.length;
+      const avgCoinbase = coinbaseWindow.sum / coinbaseWindow.values.length;
       if (Number.isFinite(avgBinance) && avgBinance > 0) {
         spread = (avgCoinbase - avgBinance) / avgBinance;
       }
@@ -122,13 +78,17 @@ export const createSerializableSpreadSmoother = (
   return {
     next,
     snapshot: (): SpreadSmootherState => ({
-      binanceWindow: [...binanceWindow],
-      coinbaseWindow: [...coinbaseWindow],
-      binanceSum,
-      coinbaseSum,
+      binanceWindow: rollingValues(binanceWindow),
+      coinbaseWindow: rollingValues(coinbaseWindow),
+      binanceSum: binanceWindow.sum,
+      coinbaseSum: coinbaseWindow.sum,
     }),
   };
 };
+
+export const createSpreadSmoother = (window = DEFAULT_SPREAD_WINDOW) => ({
+  next: createSerializableSpreadSmoother(window).next,
+});
 
 export const smoothSpreadSeries = (
   points: SpreadPointInput[],

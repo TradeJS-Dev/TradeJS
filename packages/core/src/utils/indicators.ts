@@ -938,7 +938,7 @@ export const createIndicators = (
     }
   }
 
-  const resolveCloseAtOrBefore = (
+  const advanceReferenceCursor = (
     candles: Candle[],
     cursor: number,
     targetTs: number,
@@ -947,11 +947,7 @@ export const createIndicators = (
     while (idx + 1 < candles.length && candles[idx + 1].timestamp <= targetTs) {
       idx += 1;
     }
-    const close =
-      idx < candles.length && candles[idx].timestamp <= targetTs
-        ? candles[idx].close
-        : null;
-    return { close, cursor: idx };
+    return idx;
   };
 
   const levelHighDeque: number[] = [];
@@ -1425,29 +1421,31 @@ export const createIndicators = (
 
     let spread: number | null = null;
     if (btcBinanceCandles.length > 0 && btcCoinbaseCandles.length > 0) {
-      const binanceResolved = resolveCloseAtOrBefore(
+      btcBinanceCursor = advanceReferenceCursor(
         btcBinanceCandles,
         btcBinanceCursor,
         currentTimestamp,
       );
-      const coinbaseResolved = resolveCloseAtOrBefore(
+      btcCoinbaseCursor = advanceReferenceCursor(
         btcCoinbaseCandles,
         btcCoinbaseCursor,
         currentTimestamp,
       );
-      btcBinanceCursor = binanceResolved.cursor;
-      btcCoinbaseCursor = coinbaseResolved.cursor;
+      const binance = btcBinanceCandles[btcBinanceCursor];
+      const coinbase = btcCoinbaseCandles[btcCoinbaseCursor];
 
       if (
-        binanceResolved.close != null &&
-        coinbaseResolved.close != null &&
-        Number.isFinite(binanceResolved.close) &&
-        Number.isFinite(coinbaseResolved.close) &&
-        binanceResolved.close > 0
+        binance &&
+        coinbase &&
+        binance.timestamp <= currentTimestamp &&
+        coinbase.timestamp <= currentTimestamp &&
+        Number.isFinite(binance.close) &&
+        Number.isFinite(coinbase.close) &&
+        binance.close > 0
       ) {
         spread = spreadSmoother.next({
-          binancePrice: binanceResolved.close,
-          coinbasePrice: coinbaseResolved.close,
+          binancePrice: binance.close,
+          coinbasePrice: coinbase.close,
         });
       }
     }

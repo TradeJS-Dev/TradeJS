@@ -1,40 +1,21 @@
-type RollingWindowState = {
-  period: number;
-  values: number[];
-  sum: number;
-};
+import {
+  appendRollingSum,
+  createRollingSum,
+  rollingValues,
+  type RollingSumState,
+} from './rollingSum';
 
-const createRollingWindowState = (
-  period: number,
-  state?: Partial<RollingWindowState>,
-): RollingWindowState => ({
-  period: Math.max(1, Math.floor(period)),
-  values: [...(state?.values ?? [])],
-  sum:
-    typeof state?.sum === 'number'
-      ? state.sum
-      : (state?.values ?? []).reduce((acc, value) => acc + value, 0),
-});
-
-const pushRollingWindow = (state: RollingWindowState, value: number) => {
-  state.values.push(value);
-  state.sum += value;
-  if (state.values.length > state.period) {
-    state.sum -= state.values.shift() ?? 0;
-  }
-};
-
-export type SerializableSmaState = RollingWindowState;
+export type SerializableSmaState = RollingSumState;
 
 export const createSerializableSma = (
   period: number,
   state?: Partial<SerializableSmaState>,
 ) => {
-  const runtime = createRollingWindowState(period, state);
+  const runtime = createRollingSum(Math.max(1, Math.floor(period)), state);
 
   return {
     nextValue: (value: number) => {
-      pushRollingWindow(runtime, value);
+      appendRollingSum(runtime, value);
       if (runtime.values.length < runtime.period) {
         return undefined;
       }
@@ -42,7 +23,7 @@ export const createSerializableSma = (
     },
     snapshot: (): SerializableSmaState => ({
       period: runtime.period,
-      values: [...runtime.values],
+      values: rollingValues(runtime),
       sum: runtime.sum,
     }),
   };
@@ -637,40 +618,28 @@ export const createSerializableSd = (
   state?: Partial<SerializableSdState>,
 ) => {
   const safePeriod = Math.max(1, Math.floor(period));
-  const values = [...(state?.values ?? [])];
-  let sum =
-    typeof state?.sum === 'number'
-      ? state.sum
-      : values.reduce((acc, value) => acc + value, 0);
+  const window = createRollingSum(safePeriod, state);
   let sumSquares =
     typeof state?.sumSquares === 'number'
       ? state.sumSquares
-      : values.reduce((acc, value) => acc + value * value, 0);
+      : window.values.reduce((acc, value) => acc + value * value, 0);
 
   return {
     nextValue: (value: number) => {
-      values.push(value);
-      sum += value;
+      const removed = appendRollingSum(window, value);
       sumSquares += value * value;
-
-      if (values.length > safePeriod) {
-        const removed = values.shift() ?? 0;
-        sum -= removed;
+      if (removed !== undefined) {
         sumSquares -= removed * removed;
       }
-
-      if (values.length < safePeriod) {
-        return undefined;
-      }
-
-      const mean = sum / safePeriod;
+      if (window.values.length < safePeriod) return undefined;
+      const mean = window.sum / safePeriod;
       const variance = Math.max(sumSquares / safePeriod - mean * mean, 0);
       return Math.sqrt(variance);
     },
     snapshot: (): SerializableSdState => ({
       period: safePeriod,
-      values: [...values],
-      sum,
+      values: rollingValues(window),
+      sum: window.sum,
       sumSquares,
     }),
   };
