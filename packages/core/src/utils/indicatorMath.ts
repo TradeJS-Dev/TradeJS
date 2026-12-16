@@ -118,13 +118,84 @@ export const resampleCandles = (
 
 export const createIncrementalResampleCache = (
   targetMinutes: number,
+  rawSeries: Candle[],
   candles: Candle[] = [],
 ) => {
   const bucketMs = targetMinutes * 60_000;
 
+  let restoredCount = 0;
+  let restoredPrefix: Candle[] | undefined;
+  let ordered = true;
+  let positiveCloses = true;
+
+  // Only the open bucket can change. Pin its value now and copy the closed
+  // buckets only if the consumer requests this snapshot.
+  const capture = () => {
+    const end = candles.length;
+    return {
+      end,
+      rawEnd: rawSeries.length,
+      last: end ? cloneMlCandle(candles[end - 1]) : undefined,
+    };
+  };
+  const readWindow = (
+    { end, last }: ReturnType<typeof capture>,
+    limit: number,
+  ) => {
+    if (!last) return [];
+    const result = candles.slice(Math.max(0, end - limit), end);
+    result[result.length - 1] = last;
+    return result;
+  };
+
+  // Context checkpoints retain 50 aggregates per timeframe, but ML series
+  // start at the first retained raw bar, potentially mid-bucket. Rebuild just
+  // that prefix once the restored bucket closes. Reuse all subsequent buckets.
+  const readSeries = (cursor: ReturnType<typeof capture>, limit = Infinity) => {
+    const appended = cursor.end - restoredCount;
+    if (!restoredCount || appended >= limit) return readWindow(cursor, limit);
+    if (!appended) {
+      return resampleCandles(
+        rawSeries.slice(0, cursor.rawEnd),
+        targetMinutes,
+      ).slice(-limit);
+    }
+    if (!restoredPrefix) {
+      const firstNewBucket = candles[restoredCount].timestamp;
+      let split = 0;
+      while (
+        split < cursor.rawEnd &&
+        rawSeries[split].timestamp < firstNewBucket
+      )
+        split++;
+      restoredPrefix = resampleCandles(
+        rawSeries.slice(0, split),
+        targetMinutes,
+      );
+    }
+    return restoredPrefix
+      .slice(appended - limit)
+      .concat(readWindow(cursor, appended));
+  };
+
   return {
+    capture,
+    isOrdered: () => ordered,
+    history: (cursor: ReturnType<typeof capture>) => readSeries(cursor),
+    latestWindow: (cursor: ReturnType<typeof capture>) =>
+      readWindow(cursor, CANDLE_WINDOW),
+    // The volatility rank needs the previous close of the first of 50
+    // ranges. Nonpositive closes can leave holes in that finite history.
+    contextWindow: (cursor: ReturnType<typeof capture>) =>
+      readWindow(cursor, positiveCloses ? CANDLE_WINDOW + 1 : cursor.end),
+    mlWindow: (cursor: ReturnType<typeof capture>) =>
+      readSeries(cursor, CANDLE_WINDOW).map(cloneMlCandle),
     restore: (seedCandles: Candle[]) => {
       candles.length = 0;
+      restoredCount = seedCandles.length;
+      restoredPrefix = undefined;
+      ordered = restoredCount > 0 || rawSeries.length === 0;
+      positiveCloses = seedCandles.every((bar) => bar.close > 0);
       seedCandles.forEach((candle) => {
         candles.push(cloneMlCandle(candle));
       });
@@ -138,6 +209,8 @@ export const createIncrementalResampleCache = (
 
       const bucket = Math.floor(ts / bucketMs) * bucketMs;
       const last = candles[candles.length - 1];
+      if (candle.close <= 0) positiveCloses = false;
+      if (last && last.timestamp > bucket) ordered = false;
       if (!last || last.timestamp !== bucket) {
         candles.push({ ...candle, timestamp: bucket });
         return;
@@ -149,14 +222,7 @@ export const createIncrementalResampleCache = (
       last.volume += candle.volume;
       last.turnover += candle.turnover;
     },
-    snapshot: (limit?: number) => {
-      if (limit == null || limit >= candles.length) {
-        return candles;
-      }
-
-      return candles.slice(0, limit);
-    },
-    size: () => candles.length,
+    snapshot: () => candles,
   };
 };
 

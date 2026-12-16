@@ -1,5 +1,4 @@
 import type { Candle } from '@tradejs/types';
-import type { NumericHistoryBuffer } from './indicatorHistory';
 import type {
   BreakoutRuntimeState,
   CloseStreakRuntimeState,
@@ -101,7 +100,10 @@ export type BuildBaseContextParams = {
     h4: Candle[];
     d1: Candle[];
   };
-  indicatorHistory: Record<string, NumericHistoryBuffer>;
+  indicatorHistory: Record<
+    'atrPct' | 'macdHistogram' | 'obv' | 'spread',
+    number[]
+  >;
   indicatorPeriods: IndicatorPeriods;
   closeStreaks: CloseStreakRuntimeState;
   breakoutState: BreakoutRuntimeState;

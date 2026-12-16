@@ -1,10 +1,6 @@
 import type { BaseStrategyContextSnapshot } from '@tradejs/types';
 import { ML_BASE_CANDLES_WINDOW } from '../constants';
 import {
-  createNumericHistoryBuffer,
-  materializeNumericHistory,
-} from './indicatorHistory';
-import {
   averageLastN,
   calculateLineSlope,
   calculateRangePosition,
@@ -295,9 +291,7 @@ export const buildBaseContextSnapshot = ({
   const coin4h = coinResampledCandles.h4;
   const coin1d = coinResampledCandles.d1;
   const buildRelativeSnapshot = (): BaseStrategyContextSnapshot['relative'] => {
-    const spreadSeries = materializeNumericHistory(
-      indicatorHistory.spread ?? createNumericHistoryBuffer(),
-    );
+    const spreadSeries = indicatorHistory.spread;
     const benchmarkMaFast = averageLastN(
       btcCloseSeries,
       indicatorPeriods.maFast,
@@ -701,12 +695,8 @@ export const buildBaseContextSnapshot = ({
     };
 
   const buildRegimeSnapshot = (): BaseStrategyContextSnapshot['regime'] => {
-    const atrPctSeries = materializeNumericHistory(
-      indicatorHistory.atrPct ?? createNumericHistoryBuffer(),
-    );
-    const macdHistogramSeries = materializeNumericHistory(
-      indicatorHistory.macdHistogram ?? createNumericHistoryBuffer(),
-    );
+    const atrPctSeries = indicatorHistory.atrPct;
+    const macdHistogramSeries = indicatorHistory.macdHistogram;
     const persistenceWindow = closeSeries.slice(-10);
     const directionalMoves = persistenceWindow
       .slice(1)
@@ -907,12 +897,7 @@ export const buildBaseContextSnapshot = ({
           volumeRel20,
           turnoverRel20,
           volumeTrendSlope: calculateLineSlope(volumeSeries, 5),
-          obvSlope: calculateLineSlope(
-            materializeNumericHistory(
-              indicatorHistory.obv ?? createNumericHistoryBuffer(),
-            ),
-            5,
-          ),
+          obvSlope: calculateLineSlope(indicatorHistory.obv, 5),
           effortVsResult,
         },
         get priceVolumeProfile() {

@@ -119,6 +119,11 @@ const BASE_CONTEXT_PSAR_ADX_MIN = 15;
 const BASE_CONTEXT_PSAR_COOLDOWN_BARS = 1;
 
 const baseContextEmaKey = (period: number) => String(period);
+const historyAt = <T>(values: T[], length: number) =>
+  values.length === length
+    ? values
+    : sliceCapturedBaseContextTail(values, length);
+
 const sliceCapturedBaseContextTail = <T>(values: T[], length: number) =>
   values.slice(Math.max(0, length - BASE_CONTEXT_CANDLE_WINDOW), length);
 
@@ -595,42 +600,21 @@ export const createIndicators = (
       correlationBtcWindow.snapshot(lag),
     );
   let pendingCorrelations = 0;
-  const coin1hCache = createIncrementalResampleCache(
-    60,
-    options.backtestHistory?.candles(),
-  );
-  const coin4hCache = createIncrementalResampleCache(
-    240,
-    options.backtestHistory?.candles(),
-  );
-  const coin1dCache = createIncrementalResampleCache(
-    1440,
-    options.backtestHistory?.candles(),
-  );
-  const btc1hCache = createIncrementalResampleCache(
-    60,
-    options.backtestHistory?.candles(),
-  );
-  const btc4hCache = createIncrementalResampleCache(
-    240,
-    options.backtestHistory?.candles(),
-  );
-  const btc1dCache = createIncrementalResampleCache(
-    1440,
-    options.backtestHistory?.candles(),
-  );
-  const eth1hCache = createIncrementalResampleCache(
-    60,
-    options.backtestHistory?.candles(),
-  );
-  const eth4hCache = createIncrementalResampleCache(
-    240,
-    options.backtestHistory?.candles(),
-  );
-  const eth1dCache = createIncrementalResampleCache(
-    1440,
-    options.backtestHistory?.candles(),
-  );
+  const resample = (minutes: number, raw: Candle[]) =>
+    createIncrementalResampleCache(
+      minutes,
+      raw,
+      options.backtestHistory?.candles(),
+    );
+  const coin1hCache = resample(60, candlesHistory);
+  const coin4hCache = resample(240, candlesHistory);
+  const coin1dCache = resample(1440, candlesHistory);
+  const btc1hCache = resample(60, btcCandlesHistory);
+  const btc4hCache = resample(240, btcCandlesHistory);
+  const btc1dCache = resample(1440, btcCandlesHistory);
+  const eth1hCache = resample(60, ethCandlesHistory);
+  const eth4hCache = resample(240, ethCandlesHistory);
+  const eth1dCache = resample(1440, ethCandlesHistory);
 
   const obv = createSerializableObv(restoredState?.indicatorState.obv);
   const smaObv = createSerializableSma(
@@ -885,21 +869,170 @@ export const createIndicators = (
     return cachedBtcRuntimeHistoryResult;
   };
 
+  // The getters in baseContext can outlive the rolling buffers. Reuse the
+  // strategy's materialized history or pin just the four series they read.
+  const captureContextState = (history?: Record<string, number[]>) => {
+    const read = (key: string) => {
+      if (history) return history[key] ?? [];
+      const buffer = indicatorHistory[key];
+      return buffer ? materializeNumericHistory(buffer) : [];
+    };
+    return {
+      indicatorHistory: {
+        spread: read('spread'),
+        atrPct: read('atrPct'),
+        macdHistogram: read('macdHistogram'),
+        obv: read('obv'),
+      },
+      closeStreaks: { ...closeStreaks },
+      breakoutState: { ...breakoutState },
+      rsiValue: rsiIndicator.read() ?? null,
+      maLayers: buildBaseContextMaLayers(),
+      contextMa: buildBaseContextContextMa(),
+      adaptiveChannel: buildBaseContextAdaptiveChannel(),
+      psar: { ...latestBaseContextPsar },
+    };
+  };
+
+  const captureBuckets = () => ({
+    coinLength: candlesHistory.length,
+    btcLength: btcCandlesHistory.length,
+    ethLength: ethCandlesHistory.length,
+    coin1h: coin1hCache.capture(),
+    coin4h: coin4hCache.capture(),
+    coin1d: coin1dCache.capture(),
+    btc1h: btc1hCache.capture(),
+    btc4h: btc4hCache.capture(),
+    btc1d: btc1dCache.capture(),
+    eth1h: eth1hCache.capture(),
+    eth4h: eth4hCache.capture(),
+    eth1d: eth1dCache.capture(),
+  });
+
+  const captureSeries = () => {
+    const buckets = captureBuckets();
+    const {
+      coinLength: capturedCoinLength,
+      btcLength: capturedBtcLength,
+      ethLength: capturedEthLength,
+    } = buckets;
+    let cachedMlCandleSnapshot: MlCandleIndicatorsSnapshot | null = null;
+    let cachedCoinTimeframeSnapshot: Record<string, number[]> | null = null;
+    let cachedBtcSnapshot: Record<string, number[]> | null = null;
+    const getCapturedCoinCandles = () =>
+      candlesHistory.slice(0, capturedCoinLength);
+    const getCapturedBtcCandles = () =>
+      btcCandlesHistory.slice(0, capturedBtcLength);
+    const getCapturedCoinResampled = () => ({
+      h1: coin1hCache.contextWindow(buckets.coin1h),
+      h4: coin4hCache.contextWindow(buckets.coin4h),
+      d1: coin1dCache.contextWindow(buckets.coin1d),
+    });
+    const getCapturedBtcResampled = () => ({
+      h1: btc1hCache.contextWindow(buckets.btc1h),
+      h4: btc4hCache.contextWindow(buckets.btc4h),
+      d1: btc1dCache.contextWindow(buckets.btc1d),
+    });
+    const getCapturedEthResampled = () => ({
+      h1: eth1hCache.contextWindow(buckets.eth1h),
+      h4: eth4hCache.contextWindow(buckets.eth4h),
+      d1: eth1dCache.contextWindow(buckets.eth1d),
+    });
+
+    // The batch path sorts and merges non-chronological input.
+    const useCache = coin1hCache.isOrdered() && btc1hCache.isOrdered();
+    const resolveMlCandleSnapshot = () => {
+      if (cachedMlCandleSnapshot) return cachedMlCandleSnapshot;
+      if (!useCache) {
+        cachedMlCandleSnapshot = buildMlCandleIndicators(
+          getCapturedCoinCandles(),
+          getCapturedBtcCandles(),
+        );
+      } else {
+        const rawWindow = (series: Candle[], end: number) =>
+          series
+            .slice(Math.max(0, end - ML_BASE_CANDLES_WINDOW), end)
+            .map(toMlCandle);
+        cachedMlCandleSnapshot = {
+          candles15m: rawWindow(candlesHistory, capturedCoinLength),
+          candles1h: coin1hCache.mlWindow(buckets.coin1h),
+          candles4h: coin4hCache.mlWindow(buckets.coin4h),
+          candles1d: coin1dCache.mlWindow(buckets.coin1d),
+          btcCandles15m: rawWindow(btcCandlesHistory, capturedBtcLength),
+          btcCandles1h: btc1hCache.mlWindow(buckets.btc1h),
+          btcCandles4h: btc4hCache.mlWindow(buckets.btc4h),
+          btcCandles1d: btc1dCache.mlWindow(buckets.btc1d),
+        };
+      }
+      return cachedMlCandleSnapshot;
+    };
+
+    const resolveCoinTimeframeSnapshot = () => {
+      if (!cachedCoinTimeframeSnapshot) {
+        cachedCoinTimeframeSnapshot = useCache
+          ? buildResampledIndicators(
+              {
+                '1h': coin1hCache.history(buckets.coin1h),
+                '4h': coin4hCache.history(buckets.coin4h),
+                '1d': coin1dCache.history(buckets.coin1d),
+              },
+              indicatorPeriods,
+            )
+          : buildMlTimeframeIndicators(
+              getCapturedCoinCandles(),
+              indicatorPeriods,
+            );
+      }
+
+      return cachedCoinTimeframeSnapshot;
+    };
+
+    const resolveBtcSnapshot = () => {
+      if (!cachedBtcSnapshot) {
+        cachedBtcSnapshot = buildIndicatorSeriesByTimeframes(
+          getCapturedBtcCandles(),
+          indicatorPeriods,
+          'btc',
+          useCache
+            ? {
+                '1h': btc1hCache.history(buckets.btc1h),
+                '4h': btc4hCache.history(buckets.btc4h),
+                '1d': btc1dCache.history(buckets.btc1d),
+              }
+            : undefined,
+        );
+      }
+
+      return cachedBtcSnapshot;
+    };
+
+    return {
+      capturedCoinLength,
+      capturedBtcLength,
+      capturedEthLength,
+      getCapturedCoinResampled,
+      getCapturedBtcResampled,
+      getCapturedEthResampled,
+      resolveMlCandleSnapshot,
+      resolveCoinTimeframeSnapshot,
+      resolveBtcSnapshot,
+    };
+  };
+
   const getHistoryResult = (): IndicatorsHistorySnapshot => {
     if (isHistoryResultDirty || !cachedHistoryResult) {
       const baseHistory = cloneArrayValues(getBaseHistoryResult());
-      cachedHistoryResult = !includeMlPayload
-        ? (baseHistory as IndicatorsHistorySnapshot)
-        : ({
-            ...baseHistory,
-            ...buildMlTimeframeIndicators(candlesHistory, indicatorPeriods),
-            ...buildMlCandleIndicators(candlesHistory, btcCandlesHistory),
-            ...buildIndicatorSeriesByTimeframes(
-              btcCandlesHistory,
-              indicatorPeriods,
-              'btc',
-            ),
-          } as IndicatorsHistorySnapshot);
+      if (includeMlPayload) {
+        const series = captureSeries();
+        cachedHistoryResult = {
+          ...baseHistory,
+          ...series.resolveCoinTimeframeSnapshot(),
+          ...series.resolveMlCandleSnapshot(),
+          ...series.resolveBtcSnapshot(),
+        } as IndicatorsHistorySnapshot;
+      } else {
+        cachedHistoryResult = baseHistory as IndicatorsHistorySnapshot;
+      }
       isHistoryResultDirty = false;
     }
 
@@ -1648,7 +1781,8 @@ export const createIndicators = (
     // Keep every rolling state and plugin current. Most bars only read the
     // history buffers, so materialize the latest snapshot on its first read.
     pendingSnapshot = () => {
-      const rsiValue = rsiIndicator.read();
+      const buckets = captureBuckets();
+      const capturedContext = captureContextState();
       flushCorrelations();
       const currentCorrelation =
         correlation ?? readLatestValue(latestIndicatorValues.correlation);
@@ -1669,42 +1803,40 @@ export const createIndicators = (
         enumerable: true,
         get() {
           if (!cachedBaseContext) {
-            flushCorrelations();
             cachedBaseContext = buildBaseContextSnapshot({
               candle,
               prevCandle,
               baseResult: { ...baseResult, correlation: currentCorrelation },
-              candlesHistory,
-              btcCandlesHistory,
-              ethCandlesHistory,
-              closeSeries: closes,
-              volumeSeries: volumes,
-              btcCloseSeries: btcCloses,
+              candlesHistory: historyAt(candlesHistory, buckets.coinLength),
+              btcCandlesHistory: historyAt(
+                btcCandlesHistory,
+                buckets.btcLength,
+              ),
+              ethCandlesHistory: historyAt(
+                ethCandlesHistory,
+                buckets.ethLength,
+              ),
+              closeSeries: historyAt(closes, buckets.coinLength),
+              volumeSeries: historyAt(volumes, buckets.coinLength),
+              btcCloseSeries: historyAt(btcCloses, buckets.btcLength),
               coinResampledCandles: {
-                h1: coin1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-                h4: coin4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-                d1: coin1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                h1: coin1hCache.latestWindow(buckets.coin1h),
+                h4: coin4hCache.latestWindow(buckets.coin4h),
+                d1: coin1dCache.latestWindow(buckets.coin1d),
               },
               btcResampledCandles: {
-                h1: btc1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-                h4: btc4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-                d1: btc1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                h1: btc1hCache.latestWindow(buckets.btc1h),
+                h4: btc4hCache.latestWindow(buckets.btc4h),
+                d1: btc1dCache.latestWindow(buckets.btc1d),
               },
               ethResampledCandles: {
-                h1: eth1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-                h4: eth4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-                d1: eth1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                h1: eth1hCache.latestWindow(buckets.eth1h),
+                h4: eth4hCache.latestWindow(buckets.eth4h),
+                d1: eth1dCache.latestWindow(buckets.eth1d),
               },
-              indicatorHistory,
+              ...capturedContext,
               indicatorPeriods,
-              closeStreaks,
-              breakoutState,
-              rsiValue,
               adxValue,
-              maLayers: buildBaseContextMaLayers(),
-              contextMa: buildBaseContextContextMa(),
-              adaptiveChannel: buildBaseContextAdaptiveChannel(),
-              psar: latestBaseContextPsar,
             });
           }
 
@@ -1724,63 +1856,38 @@ export const createIndicators = (
   };
 
   const buildStrategySnapshot = (): IndicatorsHistorySnapshot => {
+    const history = getBaseHistoryResult();
     const baseSnapshot = {
-      ...cloneArrayValues(getBaseHistoryResult()),
+      ...cloneArrayValues(history),
       ...cloneArrayValues(getBtcRuntimeHistoryResult()),
     } as Record<string, unknown>;
-    const capturedCoinLength = candlesHistory.length;
-    const capturedBtcLength = btcCandlesHistory.length;
-    const capturedEthLength = ethCandlesHistory.length;
-    const capturedCoin1hLength = coin1hCache.size();
-    const capturedCoin4hLength = coin4hCache.size();
-    const capturedCoin1dLength = coin1dCache.size();
-    const capturedBtc1hLength = btc1hCache.size();
-    const capturedBtc4hLength = btc4hCache.size();
-    const capturedBtc1dLength = btc1dCache.size();
-    const capturedEth1hLength = eth1hCache.size();
-    const capturedEth4hLength = eth4hCache.size();
-    const capturedEth1dLength = eth1dCache.size();
-    const capturedCloseStreaks = { ...closeStreaks };
-    const capturedBreakoutState = { ...breakoutState };
-    const capturedRsiValue = rsiIndicator.read() ?? null;
+    const {
+      capturedCoinLength,
+      capturedBtcLength,
+      capturedEthLength,
+      getCapturedCoinResampled,
+      getCapturedBtcResampled,
+      getCapturedEthResampled,
+      resolveMlCandleSnapshot,
+      resolveCoinTimeframeSnapshot,
+      resolveBtcSnapshot,
+    } = captureSeries();
+    const capturedContext = captureContextState(history);
     const capturedAdxValue = latestAdxValue ? { ...latestAdxValue } : null;
-    const capturedMaLayers = buildBaseContextMaLayers().map((layer) => ({
-      ...layer,
-    }));
-    const capturedContextMa = { ...buildBaseContextContextMa() };
-    const capturedAdaptiveChannel = { ...buildBaseContextAdaptiveChannel() };
-    const capturedPsar = { ...latestBaseContextPsar };
+    const latestPrevCandle =
+      capturedCoinLength > 1 ? candlesHistory[capturedCoinLength - 2] : null;
+    const baseResult = buildLatestBaseResult({
+      latestIndicatorValues,
+      prevClose: latestPrevCandle?.close ?? null,
+    });
 
-    let cachedMlCandleSnapshot: MlCandleIndicatorsSnapshot | null = null;
-    let cachedCoinTimeframeSnapshot: Record<string, number[]> | null = null;
-    let cachedBtcSnapshot: Record<string, number[]> | null = null;
     let cachedBaseContextSnapshot: BaseStrategyContextSnapshot | undefined;
 
-    const getCapturedCoinCandles = () =>
-      candlesHistory.slice(0, capturedCoinLength);
-    const getCapturedBtcCandles = () =>
-      btcCandlesHistory.slice(0, capturedBtcLength);
-    const getCapturedCoinResampled = () => ({
-      h1: coin1hCache.snapshot(capturedCoin1hLength),
-      h4: coin4hCache.snapshot(capturedCoin4hLength),
-      d1: coin1dCache.snapshot(capturedCoin1dLength),
-    });
-    const getCapturedBtcResampled = () => ({
-      h1: btc1hCache.snapshot(capturedBtc1hLength),
-      h4: btc4hCache.snapshot(capturedBtc4hLength),
-      d1: btc1dCache.snapshot(capturedBtc1dLength),
-    });
-    const getCapturedEthResampled = () => ({
-      h1: eth1hCache.snapshot(capturedEth1hLength),
-      h4: eth4hCache.snapshot(capturedEth4hLength),
-      d1: eth1dCache.snapshot(capturedEth1dLength),
-    });
     const buildCompactSnapshot = ({
       limit = 5,
     }: {
       limit?: number;
     } = {}) => {
-      const snapshot = buildStrategySnapshot() as Record<PropertyKey, any>;
       const compact: Record<string, unknown> = {};
       const normalizedLimit =
         Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 5;
@@ -1804,41 +1911,7 @@ export const createIndicators = (
       return compact;
     };
 
-    const resolveMlCandleSnapshot = () => {
-      if (!cachedMlCandleSnapshot) {
-        cachedMlCandleSnapshot = buildMlCandleIndicators(
-          getCapturedCoinCandles(),
-          getCapturedBtcCandles(),
-        );
-      }
-
-      return cachedMlCandleSnapshot;
-    };
-
-    const resolveCoinTimeframeSnapshot = () => {
-      if (!cachedCoinTimeframeSnapshot) {
-        cachedCoinTimeframeSnapshot = buildMlTimeframeIndicators(
-          getCapturedCoinCandles(),
-          indicatorPeriods,
-        );
-      }
-
-      return cachedCoinTimeframeSnapshot;
-    };
-
-    const resolveBtcSnapshot = () => {
-      if (!cachedBtcSnapshot) {
-        cachedBtcSnapshot = buildIndicatorSeriesByTimeframes(
-          getCapturedBtcCandles(),
-          indicatorPeriods,
-          'btc',
-        );
-      }
-
-      return cachedBtcSnapshot;
-    };
-
-    return new Proxy(baseSnapshot, {
+    const snapshot = new Proxy(baseSnapshot, {
       get(target, prop, receiver) {
         if (
           prop === COMPACT_INDICATORS_SNAPSHOT_SYMBOL ||
@@ -1859,16 +1932,6 @@ export const createIndicators = (
           const latestCandle = candlesHistory[capturedCoinLength - 1];
           if (!latestCandle) return undefined;
 
-          const latestPrevCandle =
-            capturedCoinLength > 1
-              ? candlesHistory[capturedCoinLength - 2]
-              : null;
-
-          flushCorrelations();
-          const baseResult = buildLatestBaseResult({
-            latestIndicatorValues,
-            prevClose: latestPrevCandle?.close ?? null,
-          });
           cachedBaseContextSnapshot = buildBaseContextSnapshot({
             candle: latestCandle,
             prevCandle: latestPrevCandle,
@@ -1900,16 +1963,9 @@ export const createIndicators = (
             coinResampledCandles: getCapturedCoinResampled(),
             btcResampledCandles: getCapturedBtcResampled(),
             ethResampledCandles: getCapturedEthResampled(),
-            indicatorHistory,
+            ...capturedContext,
             indicatorPeriods,
-            closeStreaks: capturedCloseStreaks,
-            breakoutState: capturedBreakoutState,
-            rsiValue: capturedRsiValue,
             adxValue: capturedAdxValue,
-            maLayers: capturedMaLayers,
-            contextMa: capturedContextMa,
-            adaptiveChannel: capturedAdaptiveChannel,
-            psar: capturedPsar,
           });
 
           return cachedBaseContextSnapshot;
@@ -1959,6 +2015,7 @@ export const createIndicators = (
         return undefined;
       },
     }) as IndicatorsHistorySnapshot;
+    return snapshot;
   };
 
   data.forEach((candle, index) => {
@@ -2227,11 +2284,30 @@ export const buildMlTimeframeIndicators = (
   candles: Candle[],
   periods: Partial<IndicatorPeriods> = {},
 ): Record<string, number[]> => {
+  return buildResampledIndicators(
+    {
+      '1h': resampleCandles(candles, 60),
+      '4h': resampleCandles(candles, 240),
+      '1d': resampleCandles(candles, 1440),
+    },
+    periods,
+  );
+};
+
+type ResampledSeries = Record<
+  (typeof INDICATOR_TIMEFRAMES)[number]['suffix'],
+  Candle[]
+>;
+
+const buildResampledIndicators = (
+  series: ResampledSeries,
+  periods: Partial<IndicatorPeriods>,
+): Record<string, number[]> => {
   const result: Record<string, number[]> = {};
   const indicatorPeriods = resolveIndicatorPeriods(periods);
 
   for (const timeframe of INDICATOR_TIMEFRAMES) {
-    const tfCandles = resampleCandles(candles, timeframe.minutes);
+    const tfCandles = series[timeframe.suffix];
     if (tfCandles.length === 0) continue;
 
     const history = createIndicators(tfCandles, [], {
@@ -2255,6 +2331,7 @@ const buildIndicatorSeriesByTimeframes = (
   candles: Candle[],
   periods: Partial<IndicatorPeriods>,
   sourcePrefix = '',
+  series?: ResampledSeries,
 ): Record<string, number[]> => {
   const result: Record<string, number[]> = {};
   if (candles.length === 0) return result;
@@ -2267,7 +2344,9 @@ const buildIndicatorSeriesByTimeframes = (
     result[withSourcePrefix(key, sourcePrefix)] = values;
   }
 
-  const timeframeHistory = buildMlTimeframeIndicators(candles, periods);
+  const timeframeHistory = series
+    ? buildResampledIndicators(series, periods)
+    : buildMlTimeframeIndicators(candles, periods);
   for (const [key, values] of Object.entries(timeframeHistory)) {
     result[withSourcePrefix(key, sourcePrefix)] = values;
   }

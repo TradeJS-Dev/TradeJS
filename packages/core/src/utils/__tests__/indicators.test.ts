@@ -1,6 +1,8 @@
 import { Candle } from '@tradejs/types';
 import { adx, rsi } from 'fast-technical-indicators';
 import {
+  buildMlCandleIndicators,
+  buildMlTimeframeIndicators,
   createIndicators,
   getRequiredControllerSeedWindow,
 } from '../indicators';
@@ -1623,6 +1625,142 @@ describe('utils indicators', () => {
 
     expect(first.candles15m[0]).toEqual(second.candles15m[0]);
     expect(first.candles15m[0]).not.toBe(second.candles15m[0]);
+  });
+
+  it('pins partial BTC and instrument buckets even on first read after a later bar', () => {
+    const start = Date.UTC(2026, 0, 1);
+    const series = (price: number) =>
+      Array.from({ length: 241 }, (_, i) =>
+        makeCandle(
+          start + i * INTERVAL_15M_MS,
+          price + i,
+          price + i + 1,
+          price + i - 1,
+          i + 1,
+        ),
+      );
+    const coin = series(100);
+    const btc = series(20000);
+    const indicators = createIndicators(coin, btc);
+    const expected = buildMlCandleIndicators(coin, btc);
+    const before = indicators.snapshot();
+    const held = indicators.snapshot();
+    const mtf = held.baseContext?.mtf;
+    const latest = indicators.latestSnapshot();
+    const reference = buildMlTimeframeIndicators(coin);
+    const btcReference = buildMlTimeframeIndicators(btc);
+    expect(indicators.result()).toMatchObject(reference);
+    const captured = before.baseContext;
+    const nextTime = start + 241 * INTERVAL_15M_MS;
+    indicators.advance(makeCandle(nextTime, 900), makeCandle(nextTime, 30000));
+    expect(before).toMatchObject(expected);
+    expect(before.maFast1h).toStrictEqual(reference.maFast1h);
+    expect(before.btcMaFast1h).toStrictEqual(btcReference.maFast1h);
+    for (const context of [captured?.mtf, mtf, latest?.baseContext?.mtf]) {
+      expect(context?.candles.m15).toStrictEqual(expected.candles15m);
+      expect(context?.candles.h1).toStrictEqual(expected.candles1h);
+      expect(context?.candles.h4).toStrictEqual(expected.candles4h);
+      expect(context?.candles.d1).toStrictEqual(expected.candles1d);
+      expect(context?.benchmarkCandles.d1).toStrictEqual(expected.btcCandles1d);
+    }
+    const current = indicators.snapshot();
+    const tail = current.candles1h?.at(-1);
+    if (!tail) throw new Error('missing hourly tail');
+    expect(tail.close).toBe(900);
+    tail.close = 0;
+    expect(indicators.snapshot().candles1h?.at(-1)?.close).toBe(900);
+  });
+
+  it.each(['strategy', 'latest', 'deferred fields'])(
+    'pins all %s context features across a complete history buffer rotation',
+    (kind) => {
+      const time = Date.UTC(2026, 0, 1);
+      const bar = (i: number, price: number) =>
+        makeCandle(
+          time + i * INTERVAL_15M_MS,
+          price,
+          price + 2,
+          price - 1,
+          i + 1,
+        );
+      const coin = Array.from({ length: 240 }, (_, i) => bar(i, 100 + i / 2));
+      const btc = coin.map((_, i) => bar(i, 20000 + i));
+      const read = (source: ReturnType<typeof createIndicators>) =>
+        kind === 'latest' ? source.latestSnapshot() : source.snapshot();
+      const reference = read(createIndicators(coin, btc))?.baseContext;
+      expect(reference).toBeDefined();
+      const expected = JSON.parse(JSON.stringify(reference));
+      const live = createIndicators(coin, btc);
+      const held = read(live);
+      const context =
+        kind === 'deferred fields' ? held?.baseContext : undefined;
+      for (let i = 240; i < 305; i++) {
+        live.advance(bar(i, 400 - i), bar(i, 30000 - i));
+      }
+      expect(
+        JSON.parse(JSON.stringify(context ?? held?.baseContext)),
+      ).toStrictEqual(expected);
+    },
+  );
+
+  it('matches batch aggregation across gaps, duplicates, reordered bars and restored raw windows', () => {
+    const data = Array.from({ length: 600 }, (_, i) =>
+      makeCandle(Date.UTC(2026, 0, 1) + i * INTERVAL_15M_MS, 200 + i),
+    );
+    const live = createIndicators([], []);
+    const coin: Candle[] = [];
+    const btc: Candle[] = [];
+    for (const i of [0, 1, 1, 4, 8, 94, 96, 98, 108, 109, 92]) {
+      coin.push(data[i]);
+      const reference = i % 2 ? undefined : data[i];
+      if (reference) btc.push(reference);
+      live.advance(data[i], reference);
+      expect(live.snapshot()).toMatchObject(buildMlCandleIndicators(coin, btc));
+    }
+    const checkpoint = createIndicators(data, data).runtimeState();
+    const restored = createIndicators([], [], {
+      initialRuntimeState: checkpoint,
+    });
+    expect(restored.snapshot()).toMatchObject(
+      buildMlCandleIndicators(
+        checkpoint.rawCoinCandles,
+        checkpoint.rawBtcCandles,
+      ),
+    );
+  });
+
+  it('keeps the original raw window after a mid-bucket checkpoint, including late reads', () => {
+    const bars = Array.from({ length: 1003 }, (_, i) =>
+      makeCandle(
+        Date.UTC(2026, 0, 1) + i * INTERVAL_15M_MS,
+        100 + i / 7,
+        101 + i / 7,
+        99 + i / 7,
+        10 + i,
+      ),
+    );
+    const state = createIndicators(
+      bars.slice(0, 611),
+      bars.slice(0, 611),
+    ).checkpointRuntimeState();
+    const resumed = createIndicators([], [], { initialRuntimeState: state });
+    const raw = [...state.rawCoinCandles];
+    const pending = resumed.snapshot();
+    for (const [index, candle] of bars.slice(611).entries()) {
+      resumed.advance(candle, candle);
+      raw.push(candle);
+      if ([0, 4, 97, 122, 391].includes(index)) {
+        const batch = buildMlCandleIndicators(raw, raw);
+        expect(resumed.snapshot()).toMatchObject(batch);
+        expect(resumed.result()).toMatchObject({
+          ...batch,
+          ...buildMlTimeframeIndicators(raw),
+        });
+      }
+    }
+    expect(pending).toMatchObject(
+      buildMlCandleIndicators(state.rawCoinCandles, state.rawBtcCandles),
+    );
   });
 
   it('keeps lazy baseContext mtf snapshot stable after later bars', () => {
