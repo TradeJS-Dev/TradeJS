@@ -1976,6 +1976,55 @@ describe('strategyRuntime', () => {
     ).toBe('BACKTEST_DELAYED_ENTRY_BEYOND_STOP');
   });
 
+  it.each([1, 2, 3, 4])(
+    'counts each new candle once for a %i-bar delay',
+    async (delay) => {
+      const { entryContext } = makeDecisionEntry();
+      const decision = makeDecisionEntry({
+        signal: {
+          ...makeSignal(),
+          direction: entryContext.direction,
+          prices: entryContext.prices,
+        },
+        runtime: { ml: { enabled: false }, ai: { enabled: false } },
+      });
+      const { strategy } = await makeRuntime(() => decision, {
+        ENV: 'BACKTEST',
+        BACKTEST_ENTRY_DELAY_BARS: delay,
+      });
+      const bar = (timestamp: number) => ({
+        timestamp,
+        dt: new Date(timestamp).toISOString(),
+        open: 222,
+        close: 222,
+        high: 223,
+        low: 221,
+        volume: 1,
+        turnover: 222,
+      });
+      const first = bar(10);
+      expect(await strategy(first, first)).toBe(
+        `BACKTEST_ENTRY_DELAY_QUEUED:${delay}`,
+      );
+      const flush = Reflect.get(strategy, '__tradejsFlushBacktestDelayedEntry');
+      // The session flushes before checking exits and then invokes the strategy.
+      for (let i = 0; i < delay; i++) {
+        const current = bar(10 + i * 10);
+        const pending = `BACKTEST_ENTRY_DELAY_PENDING:${delay - i}`;
+        expect(await flush(current, current)).toBe(pending);
+        expect(await strategy(current, current)).toBe(pending);
+        expect(mockExecuteEntryOrder).not.toHaveBeenCalled();
+      }
+      const fill = bar(10 + delay * 10);
+      await flush(fill, fill);
+      expect(await flush(fill, fill)).toBeUndefined();
+      expect(mockExecuteEntryOrder).toHaveBeenCalledTimes(1);
+      expect(mockExecuteEntryOrder).toHaveBeenCalledWith(
+        expect.objectContaining({ timestamp: fill.timestamp }),
+      );
+    },
+  );
+
   it('uses one-bar BACKTEST entry delay by default', async () => {
     const decision = makeDecisionEntry({
       runtime: {

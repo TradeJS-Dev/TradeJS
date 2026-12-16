@@ -595,6 +595,51 @@ describe('testing backtest flow', () => {
     expect(mockTestConnector.checkExits).toHaveBeenCalledTimes(4);
   });
 
+  it('keeps a pending entry separate from another config’s detector skip', async () => {
+    const data = [candle(1_000_050), candle(1_000_150)];
+    mockByBitConnector.kline.mockResolvedValue(data);
+    mockBinanceConnector.kline.mockResolvedValue(data);
+    mockCoinbaseConnector.kline.mockResolvedValue(data);
+    const shared = {
+      detectorFanoutKey: 'fixture',
+      detectorNoSignalSkipReason: 'NO_SETUP',
+      canFastAdvanceDetectorNoSignal: true,
+      advanceDetectorNoSignal: jest.fn(async () => 'NO_SETUP'),
+    };
+    const first = Object.assign(
+      jest.fn(async () => 'NO_SETUP'),
+      shared,
+    );
+    const pending = Object.assign(
+      jest.fn(async () => 'BACKTEST_ENTRY_DELAY_PENDING:1'),
+      shared,
+      {
+        __tradejsHasPendingBacktestEntry: () => true,
+        __tradejsFlushBacktestDelayedEntry: async () =>
+          'BACKTEST_ENTRY_DELAY_PENDING:1',
+      },
+    );
+    mockStrategyCreator
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(pending);
+    const results = await testingGroupInSharedCandleLoop(
+      ['a', 'b'].map((configId) =>
+        createTest({
+          name: 'ETH_suite_' + configId,
+          configId,
+          collectReplaySignalEvaluations: true,
+        }),
+      ),
+    );
+    expect(shared.advanceDetectorNoSignal).not.toHaveBeenCalled();
+    expect(pending).toHaveBeenCalledTimes(1);
+    expect(results[0].result.inlineReplaySignalEvaluations).toMatchObject([
+      { reason: 'NO_SETUP' },
+    ]);
+    // Waiting for a fill is not a new signal evaluation.
+    expect(results[1].result.inlineReplaySignalEvaluations).toEqual([]);
+  });
+
   it('excludes the current forming candle from backtest replay data', async () => {
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(CURRENT_TS);
     const data = [

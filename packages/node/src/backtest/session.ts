@@ -525,6 +525,10 @@ export const createBacktestSession = async ({
         if (delayedSignal && typeof delayedSignal !== 'string') {
           await processSignal(delayedSignal, candle);
         }
+        // Another configuration's detector cannot replace our pending decision.
+        if (detectorSkipCode && strategy.__tradejsHasPendingBacktestEntry?.()) {
+          detectorSkipCode = undefined;
+        }
       }
       // A delayed fill can hit its stop or take profit on the entry candle.
       if (testConnector.hasOpenPosition?.() !== false) {

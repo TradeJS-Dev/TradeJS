@@ -128,6 +128,7 @@ type HookCandleMarket = Required<
   Pick<StrategyHookMarketContext, 'candle' | 'btcCandle'>
 >;
 type PendingBacktestEntry = {
+  lastCountedTimestamp: number;
   delayBars: number;
   delayBarsRemaining: number;
   decision: EntryDecision;
@@ -966,9 +967,16 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         return undefined;
       }
 
+      // The session flushes before exits and a standalone strategy flushes on
+      // evaluation. Both can see the same candle, including the decision bar.
+      if (candle.timestamp <= pendingBacktestEntry.lastCountedTimestamp) {
+        return `BACKTEST_ENTRY_DELAY_PENDING:${pendingBacktestEntry.delayBarsRemaining}`;
+      }
+
       appendCurrentMarketData(candle, btcCandle, ethCandle);
       const resolvedEthCandle = resolveEthCandle(candle, ethCandle);
       indicatorsState.setCurrentBar(candle, btcCandle, resolvedEthCandle);
+      pendingBacktestEntry.lastCountedTimestamp = candle.timestamp;
       pendingBacktestEntry.delayBarsRemaining -= 1;
 
       if (pendingBacktestEntry.delayBarsRemaining > 0) {
@@ -1619,6 +1627,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
           });
         }
         pendingBacktestEntry = {
+          lastCountedTimestamp: candle.timestamp,
           delayBars: backtestEntryDelayBars,
           delayBarsRemaining: backtestEntryDelayBars,
           decision,
