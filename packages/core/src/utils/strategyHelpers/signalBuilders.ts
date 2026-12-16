@@ -62,9 +62,16 @@ const asFiniteNumberOrNull = (value: unknown): number | null =>
 const asStringOrNull = (value: unknown): string | null =>
   typeof value === 'string' && value.trim().length > 0 ? value : null;
 
+const SIGNAL_STRUCTURE_ZONES = [
+  'srZones',
+  'liquidityZones',
+  'structureZones',
+] as const satisfies readonly (keyof BaseStrategyContextSnapshot['structure'])[];
+
 const cloneSignalPayloadDataProperties = (
   value: unknown,
   seen = new WeakMap<object, unknown>(),
+  materialize?: readonly string[],
 ): unknown => {
   if (Array.isArray(value)) {
     return value.map((item) => cloneSignalPayloadDataProperties(item, seen));
@@ -86,11 +93,12 @@ const cloneSignalPayloadDataProperties = (
   for (const [key, descriptor] of Object.entries(
     Object.getOwnPropertyDescriptors(objectValue),
   )) {
-    if (!descriptor.enumerable || !('value' in descriptor)) {
-      continue;
+    if (!descriptor.enumerable) continue;
+    if ('value' in descriptor) {
+      clone[key] = cloneSignalPayloadDataProperties(descriptor.value, seen);
+    } else if (descriptor.get && materialize?.includes(key)) {
+      clone[key] = cloneSignalPayloadDataProperties(objectValue[key], seen);
     }
-
-    clone[key] = cloneSignalPayloadDataProperties(descriptor.value, seen);
   }
 
   return clone;
@@ -916,8 +924,12 @@ const cloneBaseContextData = (
   clone.regime = cloneSignalPayloadDataProperties(
     baseContext.regime,
   ) as BaseStrategyContextSnapshot['regime'];
+  // Capture lazy zones at decision time, in their original key order. Never
+  // evaluate arbitrary plugin getters while cloning the signal for AI/replay.
   clone.structure = cloneSignalPayloadDataProperties(
     baseContext.structure,
+    undefined,
+    SIGNAL_STRUCTURE_ZONES,
   ) as BaseStrategyContextSnapshot['structure'];
   const participation = baseContext.participation;
   if (participation) {

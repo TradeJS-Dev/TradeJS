@@ -1,6 +1,7 @@
 import type { AiFeatureDefinition, AiPayload, Signal } from '@tradejs/types';
 import { projectAiFeatures } from '@tradejs/core/aiFeatures';
 import {
+  buildStrategySignal,
   createStrategyIndicatorsState,
   releaseStrategyIndicatorsReplayCache,
 } from '@tradejs/core/strategies';
@@ -117,7 +118,7 @@ it('preserves gate, feature coverage and rule ranking across eager and sparse co
         }
         const strong = rows.length % 4 < 2;
         const missing = rows.length % 8 === 7;
-        const entry: Signal = {
+        const entry = buildStrategySignal({
           ...signal(),
           signalId: String(i),
           timestamp: coin.timestamp,
@@ -133,7 +134,7 @@ it('preserves gate, feature coverage and rule ranking across eager and sparse co
               },
             }),
           },
-        };
+        });
         const payload = buildAiPayloadByStrategy(entry);
         const profit = strong ? 4 : -2;
         const restored = extractSignalFromAiDatasetRow({
@@ -148,6 +149,19 @@ it('preserves gate, feature coverage and rule ranking across eager and sparse co
         const reconstructed = buildAiPayloadByStrategy(restored);
         const snapshot = extract(reconstructed);
         expect(snapshot).toStrictEqual(extract(payload));
+        // A shared omission would otherwise pass both the round-trip and mode comparisons.
+        for (const zone of ['srZones', 'liquidityZones', 'structureZones']) {
+          expect(reconstructed.additionalIndicators).toHaveProperty(
+            'baseContext.structure.' + zone,
+          );
+          expect(
+            Object.keys(snapshot.features).some((key) =>
+              key.startsWith(
+                'additionalIndicators.baseContext.structure.' + zone + '.',
+              ),
+            ),
+          ).toBe(true);
+        }
         expect(
           snapshot.features['additionalIndicators.targetContext.volumeRel20'],
         ).toBe(coin.volume / 200);

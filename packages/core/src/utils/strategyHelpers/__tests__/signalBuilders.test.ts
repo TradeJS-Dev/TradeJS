@@ -3,6 +3,7 @@ import {
   buildStrategySignal,
 } from '../signalBuilders';
 import { BaseStrategyContextSnapshot } from '@tradejs/types';
+import { createIndicators } from '../../indicators';
 
 const baseContext: BaseStrategyContextSnapshot = {
   candle: {
@@ -847,6 +848,29 @@ describe('buildStrategySignal', () => {
   });
 
   it('materializes lazy baseContext sections once when building a signal', () => {
+    const zones = createIndicators(
+      Array.from({ length: 240 }, (_, index) => ({
+        ...baseContext.candle,
+        timestamp: index + 1,
+      })),
+    ).snapshot().baseContext?.structure;
+    if (!zones?.srZones || !zones.liquidityZones || !zones.structureZones)
+      throw new Error('Expected all three zone groups after warmup');
+    const lazyStructure = {
+      ...baseContext.structure,
+      get srZones() {
+        return zones.srZones;
+      },
+      get liquidityZones() {
+        return zones.liquidityZones;
+      },
+      get structureZones() {
+        return zones.structureZones;
+      },
+      get unrelated() {
+        throw new Error('unexpected getter');
+      },
+    };
     const reads = {
       regime: 0,
       structure: 0,
@@ -908,7 +932,7 @@ describe('buildStrategySignal', () => {
       },
       get structure() {
         reads.structure += 1;
-        return baseContext.structure;
+        return lazyStructure;
       },
       get participation() {
         reads.participation += 1;
@@ -942,6 +966,14 @@ describe('buildStrategySignal', () => {
       },
     });
 
+    const saved = signal.additionalIndicators?.baseContext?.structure;
+    expect(saved).toMatchObject({
+      srZones: zones.srZones,
+      liquidityZones: zones.liquidityZones,
+      structureZones: zones.structureZones,
+    });
+    expect(saved).not.toHaveProperty('unrelated');
+    expect(saved?.srZones?.levels).not.toBe(zones.srZones.levels);
     expect(reads).toEqual({
       regime: 1,
       structure: 1,

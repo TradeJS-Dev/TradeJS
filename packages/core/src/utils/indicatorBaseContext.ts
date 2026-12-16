@@ -579,30 +579,21 @@ export const buildBaseContextSnapshot = ({
         Math.abs(candle.close - candle.open),
         atr,
       );
-      const srZones = buildSrZonesContext(
-        structureWindow,
-        candle.close,
-        prevCandle?.close ?? null,
-        atr,
-      );
-      const liquidityZones = buildLiquidityZonesContext(
-        candlesHistory.slice(-180),
-        candle.close,
-        prevCandle?.close ?? null,
-        atr,
-      );
+      const close = candle.close;
+      const previousClose = prevCandle?.close ?? null;
+      const liquidityWindow = candlesHistory.slice(-180);
       const liquidityTails = buildLiquidityTailsContext(
-        candlesHistory.slice(-180),
-        candle.close,
+        liquidityWindow,
+        close,
         atr,
       );
-      const structureZonesContext = buildStructureZonesContext(
-        swingContext,
-        pivotContext,
-        candle.close,
-        atr,
-        structureWindow,
-      );
+      let srZones: ReturnType<typeof buildSrZonesContext> | undefined;
+      let liquidityZones:
+        | ReturnType<typeof buildLiquidityZonesContext>
+        | undefined;
+      let structureZonesContext:
+        | ReturnType<typeof buildStructureZonesContext>
+        | undefined;
 
       return {
         swing: swingContext,
@@ -640,7 +631,14 @@ export const buildBaseContextSnapshot = ({
             priceInZone,
           },
         },
-        srZones,
+        get srZones() {
+          return (srZones ??= buildSrZonesContext(
+            structureWindow,
+            close,
+            previousClose,
+            atr,
+          ));
+        },
         liquidity: {
           sweepState,
           side: liquiditySide,
@@ -651,9 +649,24 @@ export const buildBaseContextSnapshot = ({
           stopRunDirection,
           sweepWickPct,
         },
-        liquidityZones,
+        get liquidityZones() {
+          return (liquidityZones ??= buildLiquidityZonesContext(
+            liquidityWindow,
+            close,
+            previousClose,
+            atr,
+          ));
+        },
         liquidityTails,
-        structureZones: structureZonesContext,
+        get structureZones() {
+          return (structureZonesContext ??= buildStructureZonesContext(
+            swingContext,
+            pivotContext,
+            close,
+            atr,
+            structureWindow,
+          ));
+        },
         pivots: pivotContext,
         acceptance: {
           closesAboveHighLevel3,

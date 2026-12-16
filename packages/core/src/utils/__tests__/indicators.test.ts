@@ -890,6 +890,34 @@ describe('utils indicators', () => {
     expect(first.snapshot().baseContext).toEqual(second.snapshot().baseContext);
   });
 
+  it('retains the original window and memoizes each deferred zone across later bars', () => {
+    const candles = Array.from({ length: 240 }, (_, i) =>
+      makeCandle(
+        i * INTERVAL_15M_MS,
+        100 + Math.sin(i / 8),
+        102 + Math.sin(i / 8),
+        98 + Math.sin(i / 8),
+      ),
+    );
+    const live = createIndicators(candles, []);
+    const control = createIndicators(candles, []);
+    const earlier = live.snapshot().baseContext?.structure;
+    const expected = control.snapshot().baseContext?.structure;
+    if (!earlier || !expected)
+      throw new Error('missing structure after warmup');
+    const keys = ['srZones', 'liquidityZones', 'structureZones'] as const;
+    const frozen = keys.map((key) => expected[key]);
+    for (let i = 240; i < 480; i++)
+      live.next(makeCandle(i * INTERVAL_15M_MS, i));
+    keys.forEach((key, index) => {
+      expect(Object.getOwnPropertyDescriptor(earlier, key)?.get).toBeDefined();
+      const zone = earlier[key];
+      expect(zone).toBeDefined();
+      expect(zone).toStrictEqual(frozen[index]);
+      expect(earlier[key]).toBe(zone);
+    });
+  });
+
   it('uses Binance kline taker buy volume for participation delta when available', () => {
     const indicators = createIndicators([], [], {
       periods: buildDefaultIndicatorPeriods({ ATR: 3 }),
