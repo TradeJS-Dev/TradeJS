@@ -71,6 +71,7 @@ const scriptLoaders: Record<string, ScriptLoader> = {
   'research:auto': () => import('./scripts/researchAuto'),
   'research:core': () => import('./scripts/coreResearch'),
   'research:signal': () => import('./scripts/signalResearch'),
+  'research:market': () => import('./scripts/marketResearch'),
   'research:strategy': () => import('./scripts/strategyResearch'),
   results: () => import('./scripts/results'),
   'replay-runtime-evidence': () => import('./scripts/replayRuntimeEvidence'),
