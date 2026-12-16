@@ -20,6 +20,7 @@ import { combinations, discoverMarket, rankCombinations } from '../discover';
 import { missingIntervals, paginate, validatePage } from '../gaps';
 import { combinePages } from '../fill';
 import { createFold, measureFold, measurePeriod } from '../walkMeasure';
+import { sweepMarket } from '../sweep';
 import { walkMarket } from '../walk';
 import { perRegime } from '../walkGrid';
 
@@ -410,6 +411,9 @@ native(
     expect(scan.results[0].afterCostBps).toBeCloseTo(85);
     expect(scan.results[3].excessBps).toBeCloseTo(-100);
     await expect(walkMarket(dir, dir, result.id, 15)).rejects.toThrow(
+      '1095-day',
+    );
+    await expect(sweepMarket(dir, dir, result.id, 15)).rejects.toThrow(
       '1095-day',
     );
     const fold = await measureFold(dir, dataset, start, cutoff);

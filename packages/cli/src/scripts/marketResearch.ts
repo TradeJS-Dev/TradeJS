@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { scanMarket } from '../lib/marketResearch/scan';
 import { discoverMarket } from '../lib/marketResearch/discover';
+import { sweepMarket } from '../lib/marketResearch/sweep';
 import { walkMarket } from '../lib/marketResearch/walk';
 import { fillMarket } from '../lib/marketResearch/fill';
 import { defaults, fields } from '../lib/marketResearch/screen';
@@ -25,12 +26,15 @@ tradejs research:market status [--snapshot SHA256] [--coverage] [--files]
 tradejs research:market scan [--snapshot SHA256] [--rules rules.json] [--costBps 0] [--json]
 tradejs research:market discover [--snapshot SHA256] [--costBps 15] [--json]
 tradejs research:market walk [--snapshot SHA256] [--costBps 15] [--json]
+tradejs research:market sweep [--snapshot SHA256] [--costBps 15] [--json]
 
 Scan the first 60% of the snapshot at 1, 4 and 16 bars. Last 40% excluded.
 Discover searches fixed combinations at 1h on the first 60%, freezes up to five,
 then checks them on the remaining 40% and reports full-period diagnostics.
 Walk requires 1095 days. It evaluates 50,000 combinations in five market regimes
 at 1h, with a fixed 60/40 split and ten rolling 365-day / 73-day comparisons.
+Sweep extends Walk to 100,000 rules at 15m, 30m, 1h, 2h, 4h, 8h and 24h.
+Select a rule and duration per regime on training periods only.
 Rules are ANDed per event. Example file:
 [{"name":"strength","side":"LONG","where":[{"field":"relative1hBps","op":">","value":200}]}]
 Results are exploratory, measured in bps, with optional round-trip cost.
@@ -79,6 +83,7 @@ export async function main(args = process.argv.slice(2)) {
     command !== 'scan' &&
     command !== 'discover' &&
     command !== 'walk' &&
+    command !== 'sweep' &&
     (values.rules !== undefined || values.costBps !== undefined || values.json)
   )
     throw new Error(usage);
@@ -132,7 +137,12 @@ export async function main(args = process.argv.slice(2)) {
     console.log(JSON.stringify({ root, ...result }));
     return;
   }
-  if (command === 'scan' || command === 'discover' || command === 'walk') {
+  if (
+    command === 'scan' ||
+    command === 'discover' ||
+    command === 'walk' ||
+    command === 'sweep'
+  ) {
     if (
       values.start !== undefined ||
       values.end !== undefined ||
@@ -144,6 +154,33 @@ export async function main(args = process.argv.slice(2)) {
       process.env.PROJECT_CWD || process.cwd(),
       'data/research/market',
     );
+    if (command === 'sweep') {
+      if (values.rules !== undefined) throw new Error(usage);
+      const report = await sweepMarket(
+        root,
+        out,
+        values.snapshot,
+        Number(values.costBps ?? 15),
+        (phase, detail) => console.error(phase, detail),
+      );
+      if (values.json) console.log(JSON.stringify(report));
+      else {
+        console.log(
+          'Вариантов %d, достаточно данных у %d, прошли отбор %d.',
+          report.combinations,
+          report.supported,
+          report.qualified,
+        );
+        console.table(report.durations);
+        console.log(
+          'После совместного выбора правила и срока прошли проверку режимов при фиксированном выборе %d, при скользящем %d.',
+          report.fixedPassed,
+          report.rollingPassed,
+        );
+        console.log(report.file);
+      }
+      return;
+    }
     if (command === 'walk') {
       if (values.rules !== undefined) throw new Error(usage);
       const report = await walkMarket(
