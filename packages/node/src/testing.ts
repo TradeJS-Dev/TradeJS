@@ -782,9 +782,86 @@ export const canRunTestsInSharedCandleLoop = (tests: Test[]): boolean => {
 
 type BacktestRunOptions = { reportProgress?: boolean };
 
+// A caller may supply a frozen, aligned primary market instead of querying
+// the candle cache. No references from a different snapshot are substituted.
+type FrozenMarket = {
+  symbol: string;
+  interval: Interval;
+  data: KlineChartData;
+  btcData: KlineChartData;
+};
+
+function prepareFrozenMarket(
+  test: Test,
+  market: FrozenMarket,
+  interval: Interval,
+  preloadStart: number,
+): PreparedBacktestData {
+  const { start, end } = test.options;
+  const { data, btcData } = market;
+  const step = resolveIntervalMs(interval);
+  if (
+    test.strategyConfig.ENV !== 'BACKTEST' ||
+    test.executionCostsCacheOnly !== true ||
+    market.symbol !== test.symbol ||
+    market.interval !== interval ||
+    shouldLoadBacktestExecutionCandles(interval) ||
+    !data.length ||
+    btcData.length !== data.length ||
+    !start ||
+    !(end > start) ||
+    end > getCurrentOpenTimestamp(interval) ||
+    start % step ||
+    end % step ||
+    data[0].timestamp < preloadStart ||
+    data[0].timestamp > start ||
+    data.at(-1)?.timestamp !== end - step
+  )
+    throw new Error('Invalid frozen backtest market or window');
+  for (let i = 0; i < data.length; i++) {
+    const expected = data[0].timestamp + i * step;
+    for (const bar of [data[i], btcData[i]]) {
+      if (
+        bar.timestamp !== expected ||
+        ![bar.open, bar.high, bar.low, bar.close].every(
+          (p) => Number.isFinite(p) && p > 0,
+        ) ||
+        bar.high < Math.max(bar.open, bar.close) ||
+        bar.low > Math.min(bar.open, bar.close)
+      )
+        throw new Error('Invalid or unaligned frozen candle at ' + expected);
+    }
+  }
+  const { prevData, testData } = splitCandlesForTesting(
+    data,
+    start,
+    preloadStart,
+  );
+  const { prevData: btcPrevData, testData: btcTestData } =
+    splitCandlesForTesting(btcData, start, preloadStart);
+  return {
+    data,
+    btcData,
+    prevData,
+    btcPrevData,
+    testData,
+    btcTestData,
+    ethData: [],
+    ethPrevData: [],
+    ethTestData: [],
+    btcBinanceData: [],
+    btcCoinbaseData: [],
+    backtestExecutionInterval: interval,
+    backtestExecutionData: [],
+    backtestExecutionBtcData: [],
+    backtestExecutionDataByTimestamp: new Map(),
+    backtestExecutionBtcDataByTimestamp: new Map(),
+  };
+}
+
 export const testing = async (
   test: Test,
-  options?: BacktestRunOptions,
+  options?: BacktestRunOptions & { frozenMarket?: FrozenMarket },
 ): Promise<TestingBoxResult | null> => {
   const {
     userName,
@@ -836,22 +913,24 @@ export const testing = async (
   if (!strategyCreator) {
     throw new Error(`Unknown strategy: ${strategyName}`);
   }
-  const preparedData = await progress.run('kline preload', () =>
-    prepareTestingData({
-      state,
-      projectRoot,
-      userName,
-      connectorName,
-      symbol,
-      preloadStart,
-      start,
-      end,
-      interval,
-      universe,
-      accountId,
-      deploymentId,
-    }),
-  );
+  const preparedData = options?.frozenMarket
+    ? prepareFrozenMarket(test, options.frozenMarket, interval, preloadStart)
+    : await progress.run('kline preload', () =>
+        prepareTestingData({
+          state,
+          projectRoot,
+          userName,
+          connectorName,
+          symbol,
+          preloadStart,
+          start,
+          end,
+          interval,
+          universe,
+          accountId,
+          deploymentId,
+        }),
+      );
 
   if (!preparedData) {
     throw new Error('Prepared backtest data not available');

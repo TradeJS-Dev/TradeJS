@@ -238,6 +238,46 @@ describe('testing backtest flow', () => {
     });
   });
 
+  it('uses the supplied snapshot including warmup and never queries a second candle source', async () => {
+    const test = createTest({
+      strategyConfig: { ENV: 'BACKTEST' },
+      interval: '15',
+      executionCostsCacheOnly: true,
+      options: {
+        start: CLOSED_2_TS,
+        end: CURRENT_OPEN_TS,
+        preloadStart: CLOSED_1_TS,
+      },
+    });
+    const data = [candle(CLOSED_1_TS), { ...candle(CLOSED_2_TS), custom: 3 }];
+    const frozenMarket = {
+      symbol: test.symbol,
+      interval: '15' as const,
+      data,
+      btcData: data.map((c) => ({ ...c })),
+    };
+    mockStrategy.mockResolvedValueOnce('NO_ENTRY');
+    await testing(test, { frozenMarket });
+    expect(mockByBitConnector.kline).not.toHaveBeenCalled();
+    expect(mockStrategyCreator).toHaveBeenCalledWith(
+      expect.objectContaining({ data: [data[0]], btcData: [data[0]] }),
+    );
+    expect(mockStrategy).toHaveBeenCalledTimes(1);
+    expect(mockStrategy).toHaveBeenCalledWith(data[1], frozenMarket.btcData[1]);
+    for (const invalid of [
+      { symbol: 'OTHERUSDT' },
+      { btcData: [] },
+      { btcData: [data[1], data[1]] },
+      { data: [data[0], candle(CURRENT_OPEN_TS)] },
+    ])
+      await expect(
+        testing(test, { frozenMarket: { ...frozenMarket, ...invalid } }),
+      ).rejects.toThrow(/frozen/);
+    await expect(
+      testing({ ...test, executionCostsCacheOnly: false }, { frozenMarket }),
+    ).rejects.toThrow(/frozen/);
+  });
+
   afterAll(() => {
     if (originalProjectCwd == null) {
       delete process.env.PROJECT_CWD;
