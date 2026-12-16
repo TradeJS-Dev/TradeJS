@@ -570,10 +570,12 @@ export const createIndicators = (
         buffer[startIndex] = candle;
         startIndex = (startIndex + 1) % windowSize;
       },
-      snapshot: (): Candle[] => {
-        snapshot.length = size;
-        for (let index = 0; index < size; index += 1) {
-          snapshot[index] = buffer[(startIndex + index) % windowSize]!;
+      snapshot: (lag: number): Candle[] => {
+        const end = size - lag;
+        const begin = Math.max(0, end - CORRELATION_WINDOW);
+        snapshot.length = end - begin;
+        for (let index = begin; index < end; index += 1) {
+          snapshot[index - begin] = buffer[(startIndex + index) % windowSize]!;
         }
         return snapshot;
       },
@@ -581,8 +583,16 @@ export const createIndicators = (
     };
   };
   const calculateCorrelation = createIndicatorCorrelation();
-  const correlationCoinWindow = createRollingCandleWindow(CORRELATION_WINDOW);
-  const correlationBtcWindow = createRollingCandleWindow(CORRELATION_WINDOW);
+  // The oldest retained correlation needs its own complete input window.
+  const capacity = CORRELATION_WINDOW + ML_BASE_CANDLES_WINDOW - 1;
+  const correlationCoinWindow = createRollingCandleWindow(capacity);
+  const correlationBtcWindow = createRollingCandleWindow(capacity);
+  const correlationAt = (lag: number) =>
+    calculateCorrelation(
+      correlationCoinWindow.snapshot(lag),
+      correlationBtcWindow.snapshot(lag),
+    );
+  let pendingCorrelations = 0;
   const coin1hCache = createIncrementalResampleCache(
     60,
     options.backtestHistory?.candles(),
@@ -850,6 +860,7 @@ export const createIndicators = (
     });
 
   const getBaseHistoryResult = (): Record<string, number[]> => {
+    flushCorrelations();
     if (isBaseHistoryDirty || !cachedBaseHistoryResult) {
       cachedBaseHistoryResult = Object.fromEntries(
         Object.entries(indicatorHistory).map(([key, buffer]) => [
@@ -910,6 +921,22 @@ export const createIndicators = (
     isBaseHistoryDirty = true;
     isHistoryResultDirty = true;
   };
+
+  function flushCorrelations() {
+    if (!pendingCorrelations) return;
+    // Only defer once the buffer is full. Values already evicted need no
+    // calculation, but the ring offset must still match a serialized restart.
+    if (pendingCorrelations > ML_BASE_CANDLES_WINDOW) {
+      const buffer = indicatorHistory.correlation;
+      buffer.start =
+        (buffer.start + pendingCorrelations) % ML_BASE_CANDLES_WINDOW;
+      pendingCorrelations = ML_BASE_CANDLES_WINDOW;
+    }
+    while (pendingCorrelations > 0) {
+      pendingCorrelations--;
+      pushIndicator('correlation', correlationAt(pendingCorrelations));
+    }
+  }
 
   const resolveCloseAtOrBefore = (
     candles: Candle[],
@@ -1105,12 +1132,23 @@ export const createIndicators = (
   }
 
   let latestSnapshot: IndicatorSnapshot | null = null;
+  let pendingSnapshot: (() => IndicatorSnapshot) | undefined;
 
-  const next = (
+  const readLatest = () => {
+    if (pendingSnapshot) {
+      latestSnapshot = pendingSnapshot();
+      pendingSnapshot = undefined;
+    }
+    return latestSnapshot;
+  };
+
+  const advance = (
     candle: Candle,
     btcCandle?: Candle,
     ethCandle?: Candle,
-  ): IndicatorSnapshot | null => {
+  ): void => {
+    pendingSnapshot = undefined;
+    latestSnapshot = null;
     const profileEnabled = INDICATOR_NEXT_PROFILE;
     const profileStartedAt = profileEnabled ? indicatorNextProfileNow() : 0;
     let profileLastAt = profileStartedAt;
@@ -1145,9 +1183,6 @@ export const createIndicators = (
     coin1hCache.push(candle);
     coin4hCache.push(candle);
     coin1dCache.push(candle);
-    if (!runtimeOnly) {
-      correlationCoinWindow.push(candle);
-    }
     recordProfile('pushMs');
     if (btcCandle) {
       btcCandlesHistory.push(btcCandle);
@@ -1155,10 +1190,6 @@ export const createIndicators = (
       btc1hCache.push(btcCandle);
       btc4hCache.push(btcCandle);
       btc1dCache.push(btcCandle);
-      if (!runtimeOnly) {
-        correlationBtcWindow.push(btcCandle);
-      }
-
       const btcMaFastValue = btcMaFast.nextValue(btcCandle.close);
       const btcMaSlowValue = btcMaSlow.nextValue(btcCandle.close);
 
@@ -1361,13 +1392,35 @@ export const createIndicators = (
       updateLevelWindow(currentIndex);
     }
     recordProfile('structureMs');
-    const correlation =
-      !runtimeOnly && correlationBtcWindow.size() > 0
-        ? calculateCorrelation(
-            correlationCoinWindow.snapshot(),
-            correlationBtcWindow.snapshot(),
-          )
+    const warmingUp =
+      ma14Value == null ||
+      ma49Value == null ||
+      ma50Value == null ||
+      atrValue == null ||
+      !bbValue ||
+      obvValue == null ||
+      smaObvValue == null ||
+      !macdValue;
+    // A lag is valid for both windows only while both advance together.
+    // Plugins can inspect the value on any bar, including during warm-up.
+    const deferCorrelation =
+      !runtimeOnly &&
+      !warmingUp &&
+      !!btcCandle &&
+      !indicatorPluginEntries.length &&
+      indicatorHistory.correlation?.size === ML_BASE_CANDLES_WINDOW;
+    if (!deferCorrelation) flushCorrelations();
+    if (!runtimeOnly) {
+      correlationCoinWindow.push(candle);
+      if (btcCandle) correlationBtcWindow.push(btcCandle);
+    }
+    const correlation = deferCorrelation
+      ? undefined
+      : correlationBtcWindow.size() &&
+          (!warmingUp || indicatorPluginEntries.length)
+        ? correlationAt(0)
         : 0;
+    if (deferCorrelation) pendingCorrelations++;
     recordProfile('correlationMs');
 
     let spread: number | null = null;
@@ -1473,16 +1526,7 @@ export const createIndicators = (
     const volume24h = window24h?.hasFullWindow ? window24h.volume : null;
     recordProfile('windowStatsMs');
 
-    if (
-      ma14Value == null ||
-      ma49Value == null ||
-      ma50Value == null ||
-      atrValue == null ||
-      !bbValue ||
-      obvValue == null ||
-      smaObvValue == null ||
-      !macdValue
-    ) {
+    if (warmingUp) {
       if (indicatorPluginEntries.length) {
         computePluginSeries({
           prevCandle,
@@ -1493,8 +1537,7 @@ export const createIndicators = (
         recordProfile('pluginMs');
       }
       finishProfile(true);
-      latestSnapshot = null;
-      return null;
+      return;
     }
 
     let highLevel: number | null = null;
@@ -1574,7 +1617,7 @@ export const createIndicators = (
         prevCandle,
       } as IndicatorSnapshot;
       latestSnapshot = runtimeResult;
-      return runtimeResult;
+      return;
     }
 
     const baseResult = {
@@ -1613,69 +1656,81 @@ export const createIndicators = (
       ? computePluginSeries({ ...baseResult, candle, prevCandle, correlation })
       : undefined;
     recordProfile('pluginMs');
-    let cachedBaseContext: BaseStrategyContextSnapshot | null = null;
+    // Keep every rolling state and plugin current. Most bars only read the
+    // history buffers, so materialize the latest snapshot on its first read.
+    pendingSnapshot = () => {
+      flushCorrelations();
+      const currentCorrelation =
+        correlation ?? latestIndicatorValues.correlation;
+      let cachedBaseContext: BaseStrategyContextSnapshot | null = null;
 
-    const result = {
-      ...baseResult,
-      ...pluginSeries,
-      candle,
-      prevCandle,
-      highLevel,
-      lowLevel,
-      correlation,
-    } as IndicatorSnapshot;
+      const result = {
+        ...baseResult,
+        ...pluginSeries,
+        candle,
+        prevCandle,
+        highLevel,
+        lowLevel,
+        correlation: currentCorrelation,
+      } as IndicatorSnapshot;
 
-    Object.defineProperty(result, 'baseContext', {
-      configurable: true,
-      enumerable: true,
-      get() {
-        if (!cachedBaseContext) {
-          cachedBaseContext = buildBaseContextSnapshot({
-            candle,
-            prevCandle,
-            baseResult,
-            candlesHistory,
-            btcCandlesHistory,
-            ethCandlesHistory,
-            closeSeries: closes,
-            volumeSeries: volumes,
-            btcCloseSeries: btcCloses,
-            coinResampledCandles: {
-              h1: coin1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-              h4: coin4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-              d1: coin1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-            },
-            btcResampledCandles: {
-              h1: btc1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-              h4: btc4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-              d1: btc1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-            },
-            ethResampledCandles: {
-              h1: eth1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-              h4: eth4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-              d1: eth1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
-            },
-            indicatorHistory,
-            indicatorPeriods,
-            closeStreaks,
-            breakoutState,
-            rsiValue,
-            adxValue,
-            maLayers: buildBaseContextMaLayers(),
-            contextMa: buildBaseContextContextMa(),
-            adaptiveChannel: buildBaseContextAdaptiveChannel(),
-            psar: latestBaseContextPsar,
-          });
-        }
+      Object.defineProperty(result, 'baseContext', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (!cachedBaseContext) {
+            flushCorrelations();
+            cachedBaseContext = buildBaseContextSnapshot({
+              candle,
+              prevCandle,
+              baseResult: { ...baseResult, correlation: currentCorrelation },
+              candlesHistory,
+              btcCandlesHistory,
+              ethCandlesHistory,
+              closeSeries: closes,
+              volumeSeries: volumes,
+              btcCloseSeries: btcCloses,
+              coinResampledCandles: {
+                h1: coin1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                h4: coin4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                d1: coin1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+              },
+              btcResampledCandles: {
+                h1: btc1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                h4: btc4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                d1: btc1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+              },
+              ethResampledCandles: {
+                h1: eth1hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                h4: eth4hCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+                d1: eth1dCache.snapshot().slice(-ML_BASE_CANDLES_WINDOW),
+              },
+              indicatorHistory,
+              indicatorPeriods,
+              closeStreaks,
+              breakoutState,
+              rsiValue,
+              adxValue,
+              maLayers: buildBaseContextMaLayers(),
+              contextMa: buildBaseContextContextMa(),
+              adaptiveChannel: buildBaseContextAdaptiveChannel(),
+              psar: latestBaseContextPsar,
+            });
+          }
 
-        return cachedBaseContext;
-      },
-    });
+          return cachedBaseContext;
+        },
+      });
 
+      return result;
+    };
     recordProfile('resultMs');
     finishProfile(false);
-    latestSnapshot = result;
-    return result;
+  };
+
+  const next = (candle: Candle, btcCandle?: Candle, ethCandle?: Candle) => {
+    advance(candle, btcCandle, ethCandle);
+    return readLatest();
   };
 
   const buildStrategySnapshot = (): IndicatorsHistorySnapshot => {
@@ -1819,6 +1874,7 @@ export const createIndicators = (
               ? candlesHistory[capturedCoinLength - 2]
               : null;
 
+          flushCorrelations();
           const baseResult = buildLatestBaseResult({
             latestIndicatorValues,
             prevClose: latestPrevCandle?.close ?? null,
@@ -1916,7 +1972,7 @@ export const createIndicators = (
   };
 
   data.forEach((candle, index) => {
-    next(candle, btcData[index], resolveEthCandle(candle, index));
+    advance(candle, btcData[index], resolveEthCandle(candle, index));
   });
 
   const runtimeState = (): IndicatorsControllerRuntimeState => ({
@@ -2112,6 +2168,7 @@ export const createIndicators = (
 
   return {
     next,
+    advance,
     updateReferenceData: replaceReferenceData,
     snapshot: (options?: {
       compact?: boolean;
@@ -2125,9 +2182,13 @@ export const createIndicators = (
           }) as IndicatorsHistorySnapshot)
         : buildStrategySnapshot(),
     checkpointRuntimeState,
-    latestSnapshot: (): IndicatorSnapshot | null => latestSnapshot,
-    runtimeState,
+    latestSnapshot: readLatest,
+    runtimeState: () => {
+      flushCorrelations();
+      return runtimeState();
+    },
     latestNumber: (key: string): number | undefined => {
+      if (key === 'correlation') flushCorrelations();
       const latestValue = latestIndicatorValues[key];
       if (typeof latestValue === 'number') {
         return latestValue;
@@ -2147,6 +2208,7 @@ export const createIndicators = (
         : 0;
       if (normalizedCount === 0) return [];
 
+      if (key === 'correlation') flushCorrelations();
       const buffer = indicatorHistory[key];
       if (buffer) {
         const resultSize = Math.min(normalizedCount, buffer.size);

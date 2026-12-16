@@ -251,10 +251,27 @@ export const createStrategyIndicatorsState = ({
     );
     return ethDataByTimestamp.get(candle.timestamp);
   };
+  const advanceController = (
+    active: SnapshotController,
+    candle: KlineChartData[number],
+    btcCandle?: KlineChartData[number],
+    ethCandle?: KlineChartData[number],
+    readSnapshot = false,
+  ) => {
+    if (!readSnapshot && active.advance) {
+      active.advance(candle, btcCandle, ethCandle);
+      return undefined;
+    }
+    return ethCandle == null
+      ? active.next(candle, btcCandle)
+      : active.next(candle, btcCandle, ethCandle);
+  };
+
   const applyBar = (
     candle: KlineChartData[number],
     btcCandle?: KlineChartData[number],
     ethCandle?: KlineChartData[number],
+    readSnapshot = false,
   ) => {
     if (sharedReplayState) {
       if (sharedReplayState.lastTimestamp === candle.timestamp) {
@@ -278,10 +295,13 @@ export const createStrategyIndicatorsState = ({
       }
 
       sharedReplayState.lastTimestamp = candle.timestamp;
-      sharedReplayState.lastResult =
-        ethCandle == null
-          ? sharedReplayState.controller.next(candle, btcCandle)
-          : sharedReplayState.controller.next(candle, btcCandle, ethCandle);
+      sharedReplayState.lastResult = advanceController(
+        sharedReplayState.controller,
+        candle,
+        btcCandle,
+        ethCandle,
+        readSnapshot,
+      );
       return sharedReplayState.lastResult;
     }
 
@@ -289,11 +309,13 @@ export const createStrategyIndicatorsState = ({
       controller = createController(appliedDataEnd);
     }
 
-    const result =
-      ethCandle == null
-        ? controller.next(candle, btcCandle)
-        : controller.next(candle, btcCandle, ethCandle);
-    return result;
+    return advanceController(
+      controller,
+      candle,
+      btcCandle,
+      ethCandle,
+      readSnapshot,
+    );
   };
 
   const syncDataRange = (targetDataEnd: number) => {
@@ -326,10 +348,12 @@ export const createStrategyIndicatorsState = ({
           candle == null ? undefined : resolveEthCandle(index, candle);
         if (!candle || (useBtcReference && !btcCandle)) continue;
         sharedReplayState.lastTimestamp = candle.timestamp;
-        sharedReplayState.lastResult =
-          ethCandle == null
-            ? sharedReplayState.controller.next(candle, btcCandle)
-            : sharedReplayState.controller.next(candle, btcCandle, ethCandle);
+        sharedReplayState.lastResult = advanceController(
+          sharedReplayState.controller,
+          candle,
+          btcCandle,
+          ethCandle,
+        );
       }
       sharedReplayState.appliedDataEnd = safeTargetDataEnd;
       return;
@@ -353,11 +377,7 @@ export const createStrategyIndicatorsState = ({
       const ethCandle =
         candle == null ? undefined : resolveEthCandle(index, candle);
       if (!candle || (useBtcReference && !btcCandle)) continue;
-      if (ethCandle == null) {
-        controller.next(candle, btcCandle);
-      } else {
-        controller.next(candle, btcCandle, ethCandle);
-      }
+      advanceController(controller, candle, btcCandle, ethCandle);
     }
     appliedDataEnd = safeTargetDataEnd;
   };
@@ -463,7 +483,12 @@ export const createStrategyIndicatorsState = ({
         ? data.length - 1
         : data.length;
       syncDataRange(explicitCandleDataEnd);
-      const result = applyBar(candle, resolvedBtcCandle, resolvedEthCandle);
+      const result = applyBar(
+        candle,
+        resolvedBtcCandle,
+        resolvedEthCandle,
+        true,
+      );
       if (explicitCandleDataEnd === data.length - 1) {
         markAppliedDataEnd(data.length);
       }

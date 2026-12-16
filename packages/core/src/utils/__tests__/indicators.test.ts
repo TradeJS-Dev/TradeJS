@@ -543,6 +543,73 @@ const expectNullableClose = (
 };
 
 describe('utils indicators', () => {
+  it('rebuilds the exact correlation history after long gaps between reads and missing BTC bars', () => {
+    const eager = createIndicators([]);
+    const sparse = createIndicators([]);
+    const coinHistory: Candle[] = [];
+    const btcHistory: Candle[] = [];
+    const expected: number[] = [];
+    for (let i = 0; i < 680; i++) {
+      const timestamp = i * INTERVAL_15M_MS;
+      const coin = makeCandle(timestamp, 110 + Math.sin(i / 11) + (i % 7));
+      const btc =
+        i === 284 || i === 316
+          ? undefined
+          : makeCandle(timestamp, 30000 + Math.cos(i / 6) * 125);
+      coinHistory.push(coin);
+      if (btc) btcHistory.push(btc);
+      const current = eager.next(coin, btc);
+      sparse.advance(coin, btc);
+      if (current) {
+        expected.push(
+          calculateCoinBtcCorrelation(
+            coinHistory.slice(-CORRELATION_WINDOW),
+            btcHistory.slice(-CORRELATION_WINDOW),
+          ).correlation ?? 0,
+        );
+      }
+      if (i === 279)
+        expect(sparse.latestNumber('correlation')).toEqual(expected.at(-1));
+      if (i === 295 || i === 474) {
+        expect(sparse.latestNumbers('correlation', 1000)).toEqual(
+          expected.slice(-ML_BASE_CANDLES_WINDOW),
+        );
+      }
+      if (i === 392)
+        expect(sparse.snapshot().correlation).toEqual(
+          expected.slice(-ML_BASE_CANDLES_WINDOW),
+        );
+      if (i === 580 || i === 679) {
+        expect(sparse.runtimeState()).toEqual(eager.runtimeState());
+        expect(sparse.latestSnapshot()?.correlation).toBe(expected.at(-1));
+      }
+    }
+  });
+  it('keeps bounded reads, full context and restart state identical after sparse snapshot reads', () => {
+    const eager = createIndicators([]);
+    const sparse = createIndicators([]);
+    for (let i = 0; i < 460; i++) {
+      const timestamp = (i + (i > 186 ? 3 : 0)) * INTERVAL_15M_MS;
+      const price = 100 + Math.sin(i / 5) * 8 + i / 10;
+      const coin = makeCandle(timestamp, price, price + 1, price - 2, i + 10);
+      const btc = makeCandle(timestamp, 20_000 + i * 7);
+      const expected = eager.next(coin, btc);
+      sparse.advance(coin, btc);
+      expect(sparse.latestNumbers('maFast', 2)).toEqual(
+        eager.latestNumbers('maFast', 2),
+      );
+      if ([0, 25, 82, 190, 459].includes(i)) {
+        const actual = sparse.latestSnapshot();
+        expect(sparse.latestSnapshot()).toBe(actual);
+        expect(JSON.stringify(actual)).toBe(JSON.stringify(expected));
+        expect(sparse.checkpointRuntimeState()).toEqual(
+          eager.checkpointRuntimeState(),
+        );
+      }
+    }
+    expect(sparse.latestSnapshot()?.baseContext).toBeDefined();
+    expect(sparse.snapshot()).toEqual(eager.snapshot());
+  });
   it('calculates line slope from the last finite values only', () => {
     expect(
       calculateLineSlope(
