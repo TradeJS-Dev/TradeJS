@@ -1,5 +1,10 @@
 import type { AiFeatureDefinition, AiPayload, Signal } from '@tradejs/types';
 import { projectAiFeatures } from '@tradejs/core/aiFeatures';
+import {
+  createStrategyIndicatorsState,
+  releaseStrategyIndicatorsReplayCache,
+} from '@tradejs/core/strategies';
+import { searchAiPockets, type AiPocketSearchRow } from '../lib/aiPocketSearch';
 import { collectAiPocketFeatureSnapshot } from '../lib/aiPocketSearch/features';
 import { extractSignalFromAiDatasetRow } from '../lib/aiTrainDataset';
 import {
@@ -60,6 +65,136 @@ const signal = (): Signal => ({
 beforeEach(() =>
   mockManifest.mockReturnValue({ name: 'Fixture', aiFeatures: [d] }),
 );
+it('preserves gate, feature coverage and rule ranking across eager and sparse consumers', async () => {
+  const candle = (i: number, base: number) => {
+    const timestamp = 1700000000000 + i * 900000;
+    const close = base + Math.sin(i / 7) + i / 100;
+    return {
+      timestamp,
+      dt: new Date(timestamp).toISOString(),
+      open: close,
+      close,
+      high: close + 1,
+      low: close - 1,
+      volume: i + 1,
+      turnover: close * (i + 1),
+    };
+  };
+  const collect = async (
+    env: 'BACKTEST' | 'PARITY' | 'CRON',
+    eager = false,
+  ) => {
+    const data = Array.from({ length: 240 }, (_, i) => candle(i, 100));
+    const btcData = data.map((_, i) => candle(i, 20000));
+    const key = 'fixture-gate-' + env;
+    const controller = createStrategyIndicatorsState({
+      env,
+      data,
+      btcData,
+      sharedReplayKey: env === 'PARITY' ? key : undefined,
+    });
+    const rows: AiPocketSearchRow[] = [];
+    const decisions = [];
+    const extract = (payload: AiPayload) =>
+      collectAiPocketFeatureSnapshot({
+        payload,
+        featurePolicy: 'causal-stationary',
+        featureProfile: 'all',
+      });
+    try {
+      for (let i = 240; i < 360; i++) {
+        const coin = candle(i, 100);
+        const btc = candle(i, 20000);
+        data.push(coin);
+        btcData.push(btc);
+        controller.setCurrentBar(coin, btc);
+        if (eager) controller.next(coin, btc);
+        else controller.onBar();
+        const fast = controller.latestNumbers('maFast', 2);
+        if (i % 3) {
+          decisions.push({ skip: true, fast });
+          continue;
+        }
+        const strong = rows.length % 4 < 2;
+        const missing = rows.length % 8 === 7;
+        const entry: Signal = {
+          ...signal(),
+          signalId: String(i),
+          timestamp: coin.timestamp,
+          direction: i % 2 ? 'SHORT' : 'LONG',
+          indicators: controller.snapshot({ compact: true, limit: 3 }) ?? {},
+          additionalIndicators: {
+            approvalAllowedNow: strong,
+            deterministicQuality: strong ? 5 : 2,
+            targetContext: { volumeRel20: coin.volume / 200 },
+            ...(!missing && {
+              deep: {
+                geometry: { swings: [strong ? 9 : 2, 1, 1, 1, 1, 1, 1] },
+              },
+            }),
+          },
+        };
+        const payload = buildAiPayloadByStrategy(entry);
+        const profit = strong ? 4 : -2;
+        const restored = extractSignalFromAiDatasetRow({
+          signalId: entry.signalId,
+          strategyName: entry.strategy,
+          symbol: entry.symbol,
+          direction: entry.direction,
+          timestamp: entry.timestamp,
+          profit,
+          payload: JSON.parse(JSON.stringify(payload)),
+        });
+        const reconstructed = buildAiPayloadByStrategy(restored);
+        const snapshot = extract(reconstructed);
+        expect(snapshot).toStrictEqual(extract(payload));
+        expect(
+          snapshot.features['additionalIndicators.targetContext.volumeRel20'],
+        ).toBe(coin.volume / 200);
+        expect(reconstructed.featureSnapshot?.values['fixture.geometry']).toBe(
+          missing ? null : strong ? 9 : 2,
+        );
+        expect(snapshot.features['registered.fixture.geometry']).toBe(
+          missing ? undefined : strong ? 9 : 2,
+        );
+        const gate = await runAiPromptLocal(restored);
+        expect(gate).toEqual(await runAiPromptLocal(entry));
+        expect(gate.direction).toBe(strong ? entry.direction : null);
+        decisions.push({ fast, gate, indicators: entry.indicators });
+        rows.push({
+          profit,
+          profitableTrade: strong,
+          aiApproved: gate.direction === entry.direction,
+          quality: gate.quality ?? null,
+          timestamp: coin.timestamp,
+          ...snapshot,
+        });
+      }
+    } finally {
+      releaseStrategyIndicatorsReplayCache(key);
+    }
+    const search = searchAiPockets(rows, {
+      minSupport: 3,
+      maxDepth: 1,
+      maxAtomicPredicates: 64,
+      maxCombinations: 200,
+      top: 25,
+    });
+    return { rows, decisions, search };
+  };
+  const reference = await collect('BACKTEST', true);
+  expect(reference.rows).toHaveLength(40);
+  expect(
+    reference.search.positivePockets.some((p) =>
+      p.predicates.some(
+        (rule) => rule.featureKey === 'registered.fixture.geometry',
+      ),
+    ),
+  ).toBe(true);
+  for (const env of ['BACKTEST', 'CRON', 'PARITY'] as const) {
+    expect(await collect(env)).toEqual(reference);
+  }
+});
 it('keeps the active profile and gate decision through serialized exports', async () => {
   resetStrategyRegistryCache();
   registerStrategyEntries([
