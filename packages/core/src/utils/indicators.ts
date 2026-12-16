@@ -36,6 +36,8 @@ import {
   cloneNumericHistoryBuffer,
   createNumericHistoryBuffer,
   getLatestHistoryNumber,
+  readLatestValue,
+  type LatestIndicatorValues,
   materializeNumericHistory,
   type NumericHistoryBuffer,
 } from './indicatorHistory';
@@ -428,7 +430,7 @@ const buildLatestBaseResult = ({
   latestIndicatorValues,
   prevClose,
 }: {
-  latestIndicatorValues: Record<string, number>;
+  latestIndicatorValues: LatestIndicatorValues;
   prevClose: number | null;
 }) => ({
   maFast: getLatestHistoryNumber(latestIndicatorValues, 'maFast'),
@@ -752,9 +754,8 @@ export const createIndicators = (
         createNumericHistoryBuffer(),
     ),
   };
-  const latestIndicatorValues: Record<string, number> = {
-    ...(restoredState?.latestIndicatorValues ?? {}),
-  };
+  const latestIndicatorValues: LatestIndicatorValues = Object.create(null);
+  Object.assign(latestIndicatorValues, restoredState?.latestIndicatorValues);
   let latestAdxValue: SerializableAdxOutput | null = null;
   let latestBaseContextCloseEma34 =
     restoredState?.indicatorState.baseContextCloseEma34?.current ?? null;
@@ -909,13 +910,12 @@ export const createIndicators = (
     if (value == null) {
       return;
     }
-    if (!indicatorHistory[key]) {
-      indicatorHistory[key] = createNumericHistoryBuffer();
+    let buffer = latestIndicatorValues[key];
+    if (buffer == null || typeof buffer === 'number') {
+      buffer = indicatorHistory[key] ??= createNumericHistoryBuffer();
+      latestIndicatorValues[key] = buffer;
     }
-    latestIndicatorValues[key] = value;
-    appendNumericHistory(indicatorHistory[key], value);
-    isBaseHistoryDirty = true;
-    isHistoryResultDirty = true;
+    appendNumericHistory(buffer, value);
   };
 
   function flushCorrelations() {
@@ -1171,6 +1171,7 @@ export const createIndicators = (
     };
 
     isHistoryResultDirty = true;
+    isBaseHistoryDirty = true;
     candlesHistory.push(candle);
     coin1hCache.push(candle);
     coin4hCache.push(candle);
@@ -1650,7 +1651,7 @@ export const createIndicators = (
       const rsiValue = rsiIndicator.read();
       flushCorrelations();
       const currentCorrelation =
-        correlation ?? latestIndicatorValues.correlation;
+        correlation ?? readLatestValue(latestIndicatorValues.correlation);
       let cachedBaseContext: BaseStrategyContextSnapshot | null = null;
 
       const result = {
@@ -2002,7 +2003,12 @@ export const createIndicators = (
         cloneNumericHistoryBuffer(buffer),
       ]),
     ),
-    latestIndicatorValues: { ...latestIndicatorValues },
+    latestIndicatorValues: Object.fromEntries(
+      Object.entries(latestIndicatorValues).map(([key, source]) => [
+        key,
+        readLatestValue(source),
+      ]),
+    ),
     rawCoinCandles: candlesHistory
       .slice(-controllerStateCandleWindow)
       .map(cloneMlCandle),
@@ -2168,9 +2174,9 @@ export const createIndicators = (
     },
     latestNumber: (key: string): number | undefined => {
       if (key === 'correlation') flushCorrelations();
-      const latestValue = latestIndicatorValues[key];
-      if (typeof latestValue === 'number') {
-        return latestValue;
+      const source = latestIndicatorValues[key];
+      if (source != null) {
+        return readLatestValue(source);
       }
 
       const value = getHistoryResult()[key as keyof IndicatorsHistorySnapshot];

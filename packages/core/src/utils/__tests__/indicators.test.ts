@@ -543,6 +543,39 @@ const expectNullableClose = (
 };
 
 describe('utils indicators', () => {
+  it('exports plain latest values before and after restoring wrapped histories', () => {
+    const step = (i: number) =>
+      makeCandle(i * INTERVAL_15M_MS, 100 + (i % 17) / 3, 110, 90, i + 2);
+    const coin = Array.from({ length: 350 }, (_, i) => step(i));
+    const btc = coin.map((c, i) => makeCandle(c.timestamp, 10000 + (i % 31)));
+    const state = createIndicators(coin, btc).runtimeState();
+    const restored = createIndicators([], [], { initialRuntimeState: state });
+    for (const [key, value] of Object.entries(state.latestIndicatorValues)) {
+      expect(typeof value).toBe('number');
+      expect(restored.latestNumber(key)).toBe(value);
+    }
+    for (let i = 350; i < 480; i++) {
+      const candle = step(i);
+      restored.advance(candle, makeCandle(candle.timestamp, 10000 + (i % 31)));
+    }
+    const snapshot = restored.runtimeState();
+    for (const [key, buffer] of Object.entries({
+      ...snapshot.indicatorHistory,
+      ...snapshot.btcRuntimeHistory,
+    })) {
+      const expected =
+        buffer.values[
+          (buffer.start + buffer.size - 1) % ML_BASE_CANDLES_WINDOW
+        ];
+      expect(typeof expected).toBe('number');
+      expect(snapshot.latestIndicatorValues[key]).toBe(expected);
+      expect(restored.latestNumber(key)).toBe(expected);
+    }
+    const previous = snapshot.latestIndicatorValues.maFast;
+    restored.advance(step(480), makeCandle(480 * INTERVAL_15M_MS, 9900));
+    expect(restored.latestNumber('maFast')).not.toBe(previous);
+    expect(snapshot.latestIndicatorValues.maFast).toBe(previous);
+  });
   it('rebuilds the exact correlation history after long gaps between reads and missing BTC bars', () => {
     const eager = createIndicators([]);
     const sparse = createIndicators([]);

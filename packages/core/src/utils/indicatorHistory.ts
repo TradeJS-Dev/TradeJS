@@ -48,10 +48,26 @@ export const materializeNumericHistory = (
   return materialized;
 };
 
+// Restored values are plain numbers. Once a series starts updating,
+// use its own last slot instead of copying each sample into a second map.
+export type LatestIndicatorValues = Record<
+  string,
+  number | NumericHistoryBuffer
+>;
+
+export const readLatestValue = (source: number | NumericHistoryBuffer) => {
+  if (typeof source === 'number') return source;
+  return source.values[
+    (source.start + source.size - 1) % ML_BASE_CANDLES_WINDOW
+  ];
+};
+
 export const getLatestHistoryNumber = (
-  latestIndicatorValues: Record<string, number>,
+  latestIndicatorValues: LatestIndicatorValues,
   key: string,
 ): number | null => {
-  const value = latestIndicatorValues[key];
+  const source = latestIndicatorValues[key];
+  if (source == null) return null;
+  const value = readLatestValue(source);
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 };
