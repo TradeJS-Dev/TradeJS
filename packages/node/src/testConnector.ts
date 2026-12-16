@@ -725,6 +725,7 @@ export const createTestConnector: TestConnectorCreator = (
       };
     },
 
+    hasOpenPosition: () => currentPosition !== null,
     getPosition: async () => currentPosition || null,
 
     getOpenPositionPnl: async () => {

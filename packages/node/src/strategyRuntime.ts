@@ -1673,6 +1673,8 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       btcCoinbaseData?: KlineChartData;
     }) => indicatorsState.updateReferenceData?.(params);
     strategy.__tradejsFlushBacktestDelayedEntry = flushPendingBacktestEntry;
+    strategy.__tradejsHasPendingBacktestEntry = () =>
+      pendingBacktestEntry !== null;
 
     if (portfolioLive) {
       strategy.reconcilePortfolio = async () => {

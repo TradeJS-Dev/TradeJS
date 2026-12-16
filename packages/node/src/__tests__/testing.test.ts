@@ -26,6 +26,7 @@ const mockAlignSortedCandlesByTimestamp = jest.fn(
 );
 
 const mockTestConnector = {
+  hasOpenPosition: jest.fn(),
   checkSl: jest.fn().mockResolvedValue(undefined),
   checkTp: jest.fn().mockResolvedValue(undefined),
   checkExits: jest.fn().mockResolvedValue(undefined),
@@ -226,6 +227,7 @@ describe('testing backtest flow', () => {
     mockBuildAiPayload.mockClear();
     mockEnrichSignalWithDerivativesContext.mockClear();
     mockTestConnector.checkSl.mockClear();
+    mockTestConnector.hasOpenPosition.mockReset();
     mockTestConnector.checkTp.mockClear();
     mockTestConnector.checkExits.mockClear();
     mockTestConnector.drainMlResultsBatch.mockReset();
@@ -311,7 +313,38 @@ describe('testing backtest flow', () => {
     );
   });
 
-  it('calls checkExits for each test candle', async () => {
+  it('skips empty stages but checks a position filled on this candle before evaluating the strategy', async () => {
+    const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
+    mockByBitConnector.kline.mockResolvedValue(data);
+    mockBinanceConnector.kline.mockResolvedValue(data);
+    mockCoinbaseConnector.kline.mockResolvedValue(data);
+    let open = false;
+    let pending = false;
+    const flush = jest.fn(async () => {
+      open = true;
+      pending = false;
+    });
+    const evaluate = jest.fn(async () => {
+      pending = true;
+      return 'HOLD';
+    });
+    mockStrategyCreator.mockResolvedValueOnce(
+      Object.assign(evaluate, {
+        __tradejsHasPendingBacktestEntry: () => pending,
+        __tradejsFlushBacktestDelayedEntry: flush,
+      }),
+    );
+    mockTestConnector.hasOpenPosition.mockImplementation(() => open);
+    await testing(createTest());
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(mockTestConnector.checkExits).toHaveBeenCalledTimes(1);
+    expect(mockTestConnector.checkExits).toHaveBeenCalledWith(data[2]);
+    const exit = mockTestConnector.checkExits.mock.invocationCallOrder[0];
+    expect(flush.mock.invocationCallOrder[0]).toBeLessThan(exit);
+    expect(exit).toBeLessThan(evaluate.mock.invocationCallOrder[1]);
+  });
+
+  it('calls checkExits for each test candle when position state is unknown', async () => {
     const data = [candle(1_000_050), candle(1_000_150), candle(1_000_250)];
     mockByBitConnector.kline.mockResolvedValue(data);
     mockBinanceConnector.kline.mockResolvedValue(data);

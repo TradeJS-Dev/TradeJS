@@ -427,6 +427,8 @@ export type TestThresholds = Record<keyof TestStat, MetricThreshold>;
 export type TestThresholdsKey = keyof TestThresholds;
 
 export interface TestConnector extends Connector {
+  /** Synchronous check of the simulator's current position, including same-bar fills. */
+  hasOpenPosition?: () => boolean;
   /** Exact simulated cash change, including fees, funding and realized exits. */
   getSimulationCashDelta?: () => number;
   /** Native simulated funding settlement at an observed replay clock/price. */

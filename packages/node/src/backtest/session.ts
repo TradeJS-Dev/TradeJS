@@ -35,6 +35,7 @@ type PendingAiDatasetRow = Omit<AiDatasetRow, 'payload' | 'profit'> & {
 };
 
 type BacktestDelayedEntryStrategy = BacktestDetectorOptimizedStrategy & {
+  __tradejsHasPendingBacktestEntry?: () => boolean;
   __tradejsFlushBacktestDelayedEntry?: (
     candle: Candle,
     btcCandle: Candle,
@@ -255,7 +256,7 @@ export const createBacktestSession = async ({
       sharedIndicatorsReplayKey,
       ...(backtestHistory && { backtestHistory }),
     }),
-  )) as BacktestDetectorOptimizedStrategy;
+  )) as BacktestDelayedEntryStrategy;
 
   const pendingMlPayloadBySignalId = new Map<
     string,
@@ -513,18 +514,24 @@ export const createBacktestSession = async ({
     detectorFanoutKey: strategy.detectorFanoutKey,
     detectorNoSignalSkipReason: strategy.detectorNoSignalSkipReason,
     next: async (candle, btcCandle, detectorSkipCode) => {
-      const delayedSignal = await monitor.runStrategy(
-        'delayed entry',
-        () =>
-          (
-            strategy as BacktestDelayedEntryStrategy
-          ).__tradejsFlushBacktestDelayedEntry?.(candle, btcCandle) ??
-          Promise.resolve(undefined),
-      );
-      if (delayedSignal && typeof delayedSignal !== 'string') {
-        await processSignal(delayedSignal, candle);
+      const flushEntry = strategy.__tradejsFlushBacktestDelayedEntry;
+      if (
+        flushEntry &&
+        strategy.__tradejsHasPendingBacktestEntry?.() !== false
+      ) {
+        const delayedSignal = await monitor.runStrategy('delayed entry', () =>
+          flushEntry.call(strategy, candle, btcCandle),
+        );
+        if (delayedSignal && typeof delayedSignal !== 'string') {
+          await processSignal(delayedSignal, candle);
+        }
       }
-      await monitor.run('exit checks', () => testConnector.checkExits(candle));
+      // A delayed fill can hit its stop or take profit on the entry candle.
+      if (testConnector.hasOpenPosition?.() !== false) {
+        await monitor.run('exit checks', () =>
+          testConnector.checkExits(candle),
+        );
+      }
 
       const signal = await monitor.runStrategy(
         detectorSkipCode ? 'strategy detector skip' : 'strategy signal',
