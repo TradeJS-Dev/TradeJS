@@ -244,6 +244,59 @@ export const getKlineCandlesRange = (
     'timestamp',
   );
 
+/** A bounded, repeatable read of cached bars. No schema initialization or exchange access. */
+export async function* readMarketCandleBatches(
+  provider: string,
+  symbols: readonly string[],
+  interval: number,
+  startMs: number,
+  endMs: number,
+) {
+  if (
+    !symbols.length ||
+    !Number.isSafeInteger(interval) ||
+    interval <= 0 ||
+    !Number.isSafeInteger(startMs) ||
+    !Number.isSafeInteger(endMs) ||
+    startMs >= endMs
+  )
+    throw new Error('Invalid candle export range');
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await client.query('SET LOCAL max_parallel_workers_per_gather = 0');
+    await client.query("SET LOCAL statement_timeout = '90s'");
+    const step =
+      interval * 60000 * Math.max(1, Math.floor(100000 / symbols.length));
+    for (let from = startMs; from < endMs; from += step) {
+      const { rows } = await client.query<{
+        symbol: string;
+        timestamp: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume: number | null;
+        turnover: number | null;
+      }>(
+        `SELECT symbol, (extract(epoch FROM ts)*1000)::float8 AS timestamp,
+                open, high, low, close, volume, turnover
+           FROM candles WHERE provider=$1 AND symbol=ANY($2::text[]) AND interval=$3
+            AND ts>=to_timestamp($4/1000.0) AND ts<to_timestamp($5/1000.0)
+           ORDER BY ts, symbol`,
+        [provider, symbols, interval, from, Math.min(endMs, from + step)],
+      );
+      yield rows;
+    }
+  } finally {
+    try {
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+  }
+}
+
 export async function getDataEdges(
   provider: string,
   symbol: string,

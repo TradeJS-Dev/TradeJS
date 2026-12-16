@@ -14,6 +14,34 @@ describe('timescale candle helpers', () => {
     delete (global as typeof globalThis & { __pgPool__?: unknown }).__pgPool__;
   });
 
+  it('reads bounded candle batches on one read-only snapshot and releases on early return', async () => {
+    const release = jest.fn();
+    const query = jest.fn(async (_sql: string, _params?: unknown[]) => ({
+      rows: [{ symbol: 'BTCUSDT' }],
+    }));
+    const connect = jest.fn(async () => ({ query, release }));
+    jest.doMock('pg', () => ({ Pool: jest.fn(() => ({ connect })) }));
+    const { readMarketCandleBatches } = await import(
+      '@tradejs/infra/timescale/candles'
+    );
+    const rows = readMarketCandleBatches('bybit', ['BTCUSDT'], 15, 0, 1800000);
+    expect((await rows.next()).value).toEqual([{ symbol: 'BTCUSDT' }]);
+    await rows.return(undefined);
+    expect(query).toHaveBeenCalledWith(
+      'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
+    );
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('ts<to_timestamp'),
+      ['bybit', ['BTCUSDT'], 15, 0, 1800000],
+    );
+    expect(query).toHaveBeenLastCalledWith('ROLLBACK');
+    expect(release).toHaveBeenCalledTimes(1);
+    await expect(
+      readMarketCandleBatches('bybit', [], 15, 0, 1).next(),
+    ).rejects.toThrow('range');
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
   it('normalizes provider and symbol in toRows', async () => {
     const { toRows } = await import('@tradejs/infra/timescale/candles');
 
