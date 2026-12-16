@@ -11,7 +11,11 @@ import type {
   StrategyDecision,
 } from '@tradejs/types';
 
-import { resolveEntryStopLossPrice } from './entryExecutionValidation';
+import {
+  resolveEntryStopLossPrice,
+  resolveEntryExecutionLimits,
+  validateEntryExecution,
+} from './entryExecutionValidation';
 
 type EntryDecision = Extract<StrategyDecision, { kind: 'entry' }>;
 
@@ -138,11 +142,13 @@ export const applyBacktestDelayedEntryExecution = ({
   execution,
   backtestPriceMode,
   delayBars,
+  riskConfig,
 }: {
   decision: EntryDecision;
   execution: BacktestExecutionCandleResolution;
   backtestPriceMode: StrategyConfig['BACKTEST_PRICE_MODE'];
   delayBars: number;
+  riskConfig?: StrategyConfig;
 }) => {
   const { candle, btcCandle } = execution;
   const signalTimestamp =
@@ -225,6 +231,36 @@ export const applyBacktestDelayedEntryExecution = ({
     stopLossPrice,
     riskRatio,
   });
+
+  // Size against the open available at submission, never the high, low or
+  // close of the fill bar. The submission validator uses the slipped price.
+  // Reserve its fee and slippage estimates too, without increasing the order.
+  if (!invalidSkipReason && riskConfig) {
+    const direction = decision.entryContext.direction;
+    const limits = resolveEntryExecutionLimits(riskConfig, direction);
+    if (!limits?.maxLossValue)
+      throw new Error('Delayed risk cap requires MAX_LOSS_VALUE');
+    const price =
+      executionPrice *
+      (1 + ((direction === 'LONG' ? 1 : -1) * limits.slippageBps) / 10000);
+    if (
+      (direction === 'SHORT' && price >= stopLossPrice) ||
+      (direction === 'LONG' && price <= stopLossPrice)
+    )
+      throw new Error('Invalid delayed stop');
+    const { plannedLossValue } = validateEntryExecution({
+      direction,
+      price,
+      qty: 1,
+      stopLossPrice,
+      takeProfitPrice: null,
+      limits,
+    });
+    decision.orderPlan.qty = Math.min(
+      decision.orderPlan.qty,
+      limits.maxLossValue / plannedLossValue,
+    );
+  }
 
   decision.entryContext = {
     ...decision.entryContext,

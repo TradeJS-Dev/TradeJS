@@ -1539,6 +1539,40 @@ describe('strategyRuntime', () => {
     });
   });
 
+  it.each([
+    [220, 1],
+    [210, 0.5],
+    [229, 3],
+  ])(
+    'caps a delayed short at the actual opening quote %i without increasing quantity',
+    async (open, expected) => {
+      const decision = makeDecisionEntry({
+        runtime: { ml: { enabled: false }, ai: { enabled: false } },
+      });
+      const { strategy } = await makeRuntime(() => decision, {
+        ENV: 'BACKTEST',
+        BACKTEST_ENTRY_DELAY_BARS: 1,
+        BACKTEST_CAP_DELAYED_ENTRY_RISK: true,
+        MAX_LOSS_VALUE: 10,
+        RISK_FEE_RATE: 0,
+        RISK_SLIPPAGE_BPS: 0,
+        RISK_MARKET_IMPACT_BPS: 0,
+        INTERVAL: '15',
+      });
+      await strategy(
+        { timestamp: 10, open: 222, high: 228, low: 221, close: 222 } as any,
+        { timestamp: 10 } as any,
+      );
+      await (strategy as any).__tradejsFlushBacktestDelayedEntry(
+        { timestamp: 20, open, high: 245, low: 180, close: 216 },
+        { timestamp: 20, open: 400, close: 420 },
+      );
+      expect(mockExecuteEntryOrder).toHaveBeenCalledWith(
+        expect.objectContaining({ qty: expected, currentPrice: open }),
+      );
+    },
+  );
+
   it('does not require lower timeframe data for delayed BACKTEST entries', async () => {
     const decision = makeDecisionEntry({
       entryContext: {

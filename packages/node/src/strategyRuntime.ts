@@ -997,6 +997,8 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             ? 'open'
             : backtestPriceMode,
         delayBars: pending.delayBars,
+        riskConfig:
+          config.BACKTEST_CAP_DELAYED_ENTRY_RISK === true ? config : undefined,
       });
 
       if (execution.skipReason) {
