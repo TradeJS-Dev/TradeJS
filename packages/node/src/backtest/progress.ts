@@ -39,18 +39,21 @@ export const createBacktestProgress = ({
   strategyName,
   timeoutMs,
   timeoutSubject,
+  reportProgress = true,
 }: {
   testName: string;
   symbol: string;
   strategyName: string;
   timeoutMs?: number;
   timeoutSubject: string;
+  reportProgress?: boolean;
 }): BacktestSessionMonitor & {
   checkpoint(stage: string): void;
   setCandle(index: number, total: number): void;
   reportProfile(testCount: number): void;
 } => {
   const startedAt = Date.now();
+  const sendProgress = reportProgress && typeof process.send === 'function';
   let activeStageStartedAt = startedAt;
   let lastProgressSentAt = 0;
   let lastProgressSignature = '';
@@ -62,6 +65,7 @@ export const createBacktestProgress = ({
   );
 
   const emit = (stage: string, force = false) => {
+    if (!sendProgress) return;
     const now = Date.now();
     const signature = [
       stage,
@@ -104,11 +108,15 @@ export const createBacktestProgress = ({
     );
     if (stageTimeoutMs == null) return action();
 
-    activeStageStartedAt = Date.now();
-    emit(stage, true);
+    if (sendProgress) {
+      activeStageStartedAt = Date.now();
+      emit(stage, true);
+    }
     const promise = action();
     return await new Promise<T>((resolve, reject) => {
-      const heartbeat = setInterval(() => emit(stage), 5000);
+      const heartbeat = sendProgress
+        ? setInterval(() => emit(stage), 5000)
+        : undefined;
       const timer = setTimeout(() => {
         clearInterval(heartbeat);
         reject(

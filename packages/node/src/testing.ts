@@ -5,7 +5,6 @@ import {
   KlineChartData,
   KlineChartItem,
   Test,
-  TestingBox,
   TestingBoxResult,
 } from '@tradejs/types';
 import { alignSortedCandlesByTimestamp } from '@tradejs/core/indicators';
@@ -781,7 +780,12 @@ export const canRunTestsInSharedCandleLoop = (tests: Test[]): boolean => {
   );
 };
 
-export const testing: TestingBox = async (test) => {
+type BacktestRunOptions = { reportProgress?: boolean };
+
+export const testing = async (
+  test: Test,
+  options?: BacktestRunOptions,
+): Promise<TestingBoxResult | null> => {
   const {
     userName,
     symbol,
@@ -803,6 +807,7 @@ export const testing: TestingBox = async (test) => {
 
   const progress = createBacktestProgress({
     testName: name,
+    reportProgress: options?.reportProgress,
     symbol,
     strategyName,
     timeoutMs,
@@ -887,11 +892,12 @@ export const testing: TestingBox = async (test) => {
 
 export const testingGroupInSharedCandleLoop = async (
   tests: Test[],
+  options?: BacktestRunOptions,
 ): Promise<TestingGroupResult[]> => {
   if (!canRunTestsInSharedCandleLoop(tests)) {
     const results: TestingGroupResult[] = [];
     for (const test of tests) {
-      const result = await testing(test);
+      const result = await testing(test, options);
       if (result) {
         results.push({ test, result });
       }
@@ -920,6 +926,7 @@ export const testingGroupInSharedCandleLoop = async (
   const preloadStart = requestedPreloadStart ?? getBacktestPreloadStart(start);
   const progress = createBacktestProgress({
     testName: first.name,
+    reportProgress: options?.reportProgress,
     symbol,
     strategyName,
     timeoutMs,

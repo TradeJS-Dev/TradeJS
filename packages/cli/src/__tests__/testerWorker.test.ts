@@ -4,15 +4,20 @@ describe('CLI tester worker bootstrap', () => {
     jest.resetModules();
   });
 
-  it('switches Timescale market-context access to verify-only on import', async () => {
+  it('uses verify-only access and reports completed tests for groups and individual runs', async () => {
     const configureTimescaleMarketContextSchemaMode = jest.fn();
+    const result = { stat: { orders: 0 } };
+    const testing = jest.fn(async () => result);
+    const testingGroupInSharedCandleLoop = jest.fn(async (group: unknown[]) =>
+      group.map((test) => ({ test, result })),
+    );
 
     jest.doMock('@tradejs/node/backtest', () => ({
-      canRunTestsInSharedCandleLoop: jest.fn(),
+      canRunTestsInSharedCandleLoop: (group: unknown[]) => group.length === 2,
       releaseTestingSymbolCache: jest.fn(),
       resetTestingKlineCache: jest.fn(),
-      testing: jest.fn(),
-      testingGroupInSharedCandleLoop: jest.fn(),
+      testing,
+      testingGroupInSharedCandleLoop,
     }));
     jest.doMock('@tradejs/core/backtest', () => ({
       calculateStatsFull: jest.fn(),
@@ -36,7 +41,7 @@ describe('CLI tester worker bootstrap', () => {
     jest.doMock('@tradejs/infra/timescale/client', () => ({
       configureTimescaleMarketContextSchemaMode,
     }));
-    jest.spyOn(process, 'on').mockImplementation(() => process);
+    const on = jest.spyOn(process, 'on').mockImplementation(() => process);
 
     await import('../workers/testerWorker');
 
@@ -44,5 +49,29 @@ describe('CLI tester worker bootstrap', () => {
     expect(configureTimescaleMarketContextSchemaMode).toHaveBeenCalledWith(
       'verify',
     );
+    const handler = on.mock.calls.find(([event]) => event === 'message')?.[1];
+    if (!handler) throw new Error('Missing tester message handler');
+    const chunk = [{ name: 'a' }, { name: 'b' }, { name: 'c' }];
+    const send = jest.fn(() => true);
+    const original = process.send;
+    process.send = send;
+    try {
+      await handler({ chunk, userName: 'test' });
+      expect(testingGroupInSharedCandleLoop).toHaveBeenCalledWith(
+        chunk.slice(0, 2),
+        { reportProgress: false },
+      );
+      expect(testing).toHaveBeenCalledWith(chunk[2], { reportProgress: false });
+      expect(send).toHaveBeenCalledTimes(4);
+      chunk.forEach((test, i) =>
+        expect(send).toHaveBeenNthCalledWith(i + 1, { ...result, test }),
+      );
+      expect(send).toHaveBeenLastCalledWith(
+        { done: true },
+        expect.any(Function),
+      );
+    } finally {
+      process.send = original;
+    }
   });
 });

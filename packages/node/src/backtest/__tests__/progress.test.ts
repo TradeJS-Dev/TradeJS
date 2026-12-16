@@ -10,7 +10,44 @@ const options = {
 };
 
 afterEach(() => {
+  jest.useRealTimers();
   jest.restoreAllMocks();
+});
+
+it('keeps timeouts and errors without sending progress or scheduling heartbeats', async () => {
+  jest.useFakeTimers();
+  const send = jest.fn(() => true);
+  const original = process.send;
+  process.send = send;
+  try {
+    const progress = createBacktestProgress({
+      ...options,
+      reportProgress: false,
+      timeoutMs: 12000,
+    });
+    progress.setCandle(1, 1);
+    progress.checkpoint('candle loop');
+    progress.contextStage('test');
+    await expect(
+      progress.run('exit checks', async () => {
+        throw new Error('exit failed');
+      }),
+    ).rejects.toThrow('exit failed');
+    const hung = progress.runStrategy(
+      'strategy signal',
+      () => new Promise<never>(() => {}),
+    );
+    const timeout = expect(hung).rejects.toThrow(
+      'timed out after 12000ms during strategy signal',
+    );
+    expect(jest.getTimerCount()).toBe(1);
+    await jest.advanceTimersByTimeAsync(12000);
+    await timeout;
+    expect(jest.getTimerCount()).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    process.send = original;
+  }
 });
 
 it('does not emit timing data unless profiling is enabled', async () => {

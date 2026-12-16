@@ -363,7 +363,10 @@ describe('testing backtest flow', () => {
         const tests = Array.from({ length: count }, (_, i) =>
           createTest({ name: `ETH_suite_${i + 1}` }),
         );
-        await testingGroupInSharedCandleLoop(tests);
+        const send = jest.fn(() => true);
+        process.send = send;
+        await testingGroupInSharedCandleLoop(tests, { reportProgress: false });
+        expect(send).not.toHaveBeenCalled();
         expect(output).toHaveBeenCalledTimes(1);
         const line = output.mock.calls[0][0];
         expect(line).toMatch(/^backtest-profile /);

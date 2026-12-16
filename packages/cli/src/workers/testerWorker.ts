@@ -15,6 +15,8 @@ import { configureTimescaleMarketContextSchemaMode } from '@tradejs/infra/timesc
 import { TestSuite } from '@tradejs/types';
 
 let isProcessing = false;
+// workerPool reports progress from completed tests, including shared groups.
+const runOptions = { reportProgress: false };
 
 // The parent process owns schema migrations/backfills before workers are forked.
 configureTimescaleMarketContextSchemaMode('verify');
@@ -152,7 +154,10 @@ process.on(
         let completedTest = group[group.length - 1] ?? test;
         try {
           if (group.length > 1) {
-            const groupResults = await testingGroupInSharedCandleLoop(group);
+            const groupResults = await testingGroupInSharedCandleLoop(
+              group,
+              runOptions,
+            );
             for (const { test: groupTest, result } of groupResults) {
               await sendTestResult({
                 userName,
@@ -164,7 +169,7 @@ process.on(
             continue;
           }
 
-          const testResult = await testing(test);
+          const testResult = await testing(test, runOptions);
           if (!testResult) {
             throw new Error('No result');
           }
