@@ -377,39 +377,50 @@ export const createSerializableRsi = (
       : 0;
   let initialized = Boolean(state?.initialized ?? false);
 
-  const calculateValue = () => {
+  // The averages drive subsequent bars. Round the output only on its first read.
+  let hasValue = false;
+  let current: number | undefined;
+  const read = () => {
+    if (!hasValue || current !== undefined) return current;
     const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
-    return parseFloat((100 - 100 / (1 + rs)).toFixed(2));
+    current = parseFloat((100 - 100 / (1 + rs)).toFixed(2));
+    return current;
   };
 
-  return {
-    nextValue: (value: number) => {
-      if (previousValue == null) {
-        previousValue = value;
+  const advance = (value: number) => {
+    if (previousValue == null) {
+      previousValue = value;
+      return undefined;
+    }
+
+    const difference = value - previousValue;
+    previousValue = value;
+    const gain = difference > 0 ? difference : 0;
+    const loss = difference < 0 ? Math.abs(difference) : 0;
+
+    if (!initialized) {
+      gains.push(gain);
+      losses.push(loss);
+      if (gains.length < safePeriod) {
         return undefined;
       }
 
-      const difference = value - previousValue;
-      previousValue = value;
-      const gain = difference > 0 ? difference : 0;
-      const loss = difference < 0 ? Math.abs(difference) : 0;
-
-      if (!initialized) {
-        gains.push(gain);
-        losses.push(loss);
-        if (gains.length < safePeriod) {
-          return undefined;
-        }
-
-        avgGain = gains.reduce((sum, item) => sum + item, 0) / safePeriod;
-        avgLoss = losses.reduce((sum, item) => sum + item, 0) / safePeriod;
-        initialized = true;
-        return calculateValue();
-      }
-
+      avgGain = gains.reduce((sum, item) => sum + item, 0) / safePeriod;
+      avgLoss = losses.reduce((sum, item) => sum + item, 0) / safePeriod;
+      initialized = true;
+    } else {
       avgGain = (avgGain * (safePeriod - 1) + gain) / safePeriod;
       avgLoss = (avgLoss * (safePeriod - 1) + loss) / safePeriod;
-      return calculateValue();
+    }
+    hasValue = true;
+    current = undefined;
+  };
+  return {
+    advance,
+    read,
+    nextValue: (value: number) => {
+      advance(value);
+      return read();
     },
     snapshot: (): SerializableRsiState => ({
       period: safePeriod,

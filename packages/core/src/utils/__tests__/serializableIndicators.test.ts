@@ -1,5 +1,6 @@
 import {
   createSerializableBollinger,
+  createSerializableRsi,
   createSerializableSma,
 } from '../serializableIndicators';
 import {
@@ -75,6 +76,24 @@ describe('rolling indicators', () => {
       }
     },
   );
+
+  it('preserves the two-decimal RSI with sparse reads, flat bars and restores', () => {
+    const prices = [...Array(20).fill(100), ...series];
+    let lazy = createSerializableRsi(14);
+    const eager = createSerializableRsi(14);
+    for (const [i, price] of prices.entries()) {
+      const expected = eager.nextValue(price);
+      lazy.advance(price);
+      if (i === 14) expect(lazy.read()).toBe(99.01);
+      if (i < 16 || i % 79 === 0 || i === prices.length - 1) {
+        expect(lazy.read()).toBe(expected);
+        expect(lazy.read()).toBe(expected);
+        expect(lazy.snapshot()).toStrictEqual(eager.snapshot());
+      }
+      if (i === 8 || i === 120)
+        lazy = createSerializableRsi(14, lazy.snapshot());
+    }
+  });
 
   it('keeps reference prices aligned through missing samples and spread restarts', () => {
     let spread = createSerializableSpreadSmoother();

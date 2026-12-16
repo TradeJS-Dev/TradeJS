@@ -689,15 +689,21 @@ export const createIndicators = (
       BASE_CONTEXT_MA_LAYER_PERIODS.flatMap(([fast, slow]) => [fast, slow]),
     ),
   ];
-  const baseContextHl2Ema = Object.fromEntries(
-    baseContextHl2EmaPeriods.map((period) => [
-      baseContextEmaKey(period),
-      createSerializableEma(
-        period,
-        restoredBaseContextHl2Ema[baseContextEmaKey(period)],
-      ),
-    ]),
+  // Bind the EMA instances once. Keep the period-keyed format for checkpoints.
+  const hl2Layers = baseContextHl2EmaPeriods.map((period) => {
+    const key = baseContextEmaKey(period);
+    const saved = restoredBaseContextHl2Ema[key];
+    return {
+      key,
+      ema: createSerializableEma(period, saved),
+      value: saved?.current ?? null,
+    };
+  });
+  const hl2ByPeriod = Object.fromEntries(
+    hl2Layers.map((layer) => [layer.key, layer]),
   );
+  const snapshotHl2 = () =>
+    Object.fromEntries(hl2Layers.map(({ key, ema }) => [key, ema.snapshot()]));
   const baseContextCloseEma34 = createSerializableEma(
     BASE_CONTEXT_CONTEXT_MA_PERIOD,
     restoredState?.indicatorState.baseContextCloseEma34,
@@ -749,15 +755,7 @@ export const createIndicators = (
   const latestIndicatorValues: Record<string, number> = {
     ...(restoredState?.latestIndicatorValues ?? {}),
   };
-  let latestRsiValue: number | null = null;
   let latestAdxValue: SerializableAdxOutput | null = null;
-  const latestBaseContextHl2EmaValues: Record<string, number | null> =
-    Object.fromEntries(
-      baseContextHl2EmaPeriods.map((period) => [
-        baseContextEmaKey(period),
-        restoredBaseContextHl2Ema[baseContextEmaKey(period)]?.current ?? null,
-      ]),
-    );
   let latestBaseContextCloseEma34 =
     restoredState?.indicatorState.baseContextCloseEma34?.current ?? null;
   let latestBaseContextAdaptiveCenterline = deriveSmaValue(
@@ -843,10 +841,8 @@ export const createIndicators = (
     BASE_CONTEXT_MA_LAYER_PERIODS.map(([fastPeriod, slowPeriod]) => ({
       fastPeriod,
       slowPeriod,
-      fast:
-        latestBaseContextHl2EmaValues[baseContextEmaKey(fastPeriod)] ?? null,
-      slow:
-        latestBaseContextHl2EmaValues[baseContextEmaKey(slowPeriod)] ?? null,
+      fast: hl2ByPeriod[fastPeriod].value,
+      slow: hl2ByPeriod[slowPeriod].value,
     }));
 
   const buildBaseContextContextMa = (): BaseContextContextMaInput => ({
@@ -1252,25 +1248,19 @@ export const createIndicators = (
     const macdValue = macd.nextValue(candle.close);
     recordElapsedProfile('macdMs', sectionStartedAt);
     sectionStartedAt = profileEnabled ? indicatorNextProfileNow() : 0;
-    const rsiValue = rsiIndicator.nextValue(candle.close);
+    rsiIndicator.advance(candle.close);
     recordElapsedProfile('rsiMs', sectionStartedAt);
     sectionStartedAt = profileEnabled ? indicatorNextProfileNow() : 0;
     const adxValue = adxIndicator.nextValue(candle);
     recordElapsedProfile('adxMs', sectionStartedAt);
-    if (typeof rsiValue === 'number') {
-      latestRsiValue = rsiValue;
-    }
     if (adxValue) {
       latestAdxValue = adxValue;
     }
     recordProfile('coreMs');
     sectionStartedAt = profileEnabled ? indicatorNextProfileNow() : 0;
     const hl2Value = (candle.high + candle.low) / 2;
-    for (const period of baseContextHl2EmaPeriods) {
-      const key = baseContextEmaKey(period);
-      const emaValue = baseContextHl2Ema[key]?.nextValue(hl2Value);
-      latestBaseContextHl2EmaValues[key] =
-        typeof emaValue === 'number' ? emaValue : null;
+    for (const layer of hl2Layers) {
+      layer.value = layer.ema.nextValue(hl2Value) ?? null;
     }
     const closeEma34Value = baseContextCloseEma34.nextValue(candle.close);
     latestBaseContextCloseEma34 =
@@ -1657,6 +1647,7 @@ export const createIndicators = (
     // Keep every rolling state and plugin current. Most bars only read the
     // history buffers, so materialize the latest snapshot on its first read.
     pendingSnapshot = () => {
+      const rsiValue = rsiIndicator.read();
       flushCorrelations();
       const currentCorrelation =
         correlation ?? latestIndicatorValues.correlation;
@@ -1750,7 +1741,7 @@ export const createIndicators = (
     const capturedEth1dLength = eth1dCache.size();
     const capturedCloseStreaks = { ...closeStreaks };
     const capturedBreakoutState = { ...breakoutState };
-    const capturedRsiValue = latestRsiValue;
+    const capturedRsiValue = rsiIndicator.read() ?? null;
     const capturedAdxValue = latestAdxValue ? { ...latestAdxValue } : null;
     const capturedMaLayers = buildBaseContextMaLayers().map((layer) => ({
       ...layer,
@@ -1987,12 +1978,7 @@ export const createIndicators = (
       macd: macd.snapshot(),
       rsi: rsiIndicator.snapshot(),
       adx: adxIndicator.snapshot(),
-      baseContextHl2Ema: Object.fromEntries(
-        Object.entries(baseContextHl2Ema).map(([key, ema]) => [
-          key,
-          ema.snapshot(),
-        ]),
-      ),
+      baseContextHl2Ema: snapshotHl2(),
       baseContextCloseEma34: baseContextCloseEma34.snapshot(),
       baseContextTypicalSma20: baseContextTypicalSma20.snapshot(),
       baseContextAdaptivePreviousCenterline:
@@ -2089,12 +2075,7 @@ export const createIndicators = (
       macd: macd.snapshot(),
       rsi: rsiIndicator.snapshot(),
       adx: adxIndicator.snapshot(),
-      baseContextHl2Ema: Object.fromEntries(
-        Object.entries(baseContextHl2Ema).map(([key, ema]) => [
-          key,
-          ema.snapshot(),
-        ]),
-      ),
+      baseContextHl2Ema: snapshotHl2(),
       baseContextCloseEma34: baseContextCloseEma34.snapshot(),
       baseContextTypicalSma20: baseContextTypicalSma20.snapshot(),
       baseContextAdaptivePreviousCenterline:
