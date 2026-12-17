@@ -1,3 +1,4 @@
+import { missedAdmission } from '../../marketResearch/strategies/missedAdmission';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -95,13 +96,16 @@ afterEach(async () => {
 const researchEntry = (
   direction: 'LONG' | 'SHORT',
   interval = '15',
+  sharedId = false,
+  useGate = false,
 ): PortfolioStrategyEntry => {
   const config: StrategyConfig = {
     ENV: 'PARITY',
     MAKE_ORDERS: true,
     INTERVAL: interval,
     MAX_LOSS_VALUE: 10,
-    AI_ENABLED: false,
+    AI_ENABLED: useGate,
+    AI_MODE: 'gate',
     BACKTEST_ENTRY_DELAY_BARS: 0,
   };
   return {
@@ -113,7 +117,28 @@ const researchEntry = (
       {
         config,
         entry: {
-          manifest: { name: 'ResearchChild' },
+          manifest: {
+            name: 'ResearchChild',
+            ...(useGate
+              ? {
+                  aiAdapter: {
+                    mapEntryRuntimeFromConfig: () => ({
+                      enabled: true,
+                      mode: 'gate' as const,
+                      minQuality: 4,
+                    }),
+                    postProcessLocalAnalysis: ({ signal }) => ({
+                      direction: null,
+                      quality: 2,
+                      qualityReason:
+                        signal.symbol === 'ETHUSDT'
+                          ? 'hard block'
+                          : 'soft quality',
+                    }),
+                  },
+                }
+              : {}),
+          },
           defaults: config,
           parseConfig: () => config,
           createCore:
@@ -124,8 +149,12 @@ const researchEntry = (
               const position = await strategyApi.getCurrentPosition();
               if (position) return strategyApi.skip('POSITION_EXISTS');
               return strategyApi.entry({
+                ...(sharedId ? { signalId: `same:${candle.timestamp}` } : {}),
                 direction,
-                runtime: { ai: { enabled: false }, ml: { enabled: false } },
+                runtime: {
+                  ...(useGate ? {} : { ai: { enabled: false } }),
+                  ml: { enabled: false },
+                },
                 orderPlan: {
                   qty: 1,
                   stopLossPrice: direction === 'SHORT' ? 110 : 50,
@@ -630,4 +659,197 @@ it('replays a complete H1 batch and fills a deferred candidate on the next M15 o
         fee > 0 && slippage > 0,
     ),
   ).toBe(true);
+});
+it('applies a veto and a timed exit through the native connector before evaluating a new entry', async () => {
+  const entry = researchEntry('LONG');
+  const result = await replayPortfolioStrategy({
+    entry,
+    config: entry.defaults,
+    userName: 'market-test',
+    connectorName: 'bybit',
+    snapshotDirectory: path.join(projectRoot, folder),
+    window,
+    marketStudy: {
+      funding: 'disabled',
+      maxHoldBars: 2,
+      selectEntries: (batch) => ({
+        ranked: batch.candidates
+          .filter((c) => c.symbol === 'ETHUSDT')
+          .map((c) => c.id),
+        pending: [],
+      }),
+    },
+  });
+  expect(result.trades).toHaveLength(2);
+  const t = result.trades[0];
+  expect(t).toMatchObject({
+    symbol: 'ETHUSDT',
+    entry: start + step,
+    exit: start + 3 * step,
+    forcedClose: false,
+    funding: 0,
+    originalStop: 50,
+  });
+  expect(t.pnl).toBeCloseTo(-0.2);
+  expect(result.trades[1].forcedClose).toBe(true);
+});
+
+it('matches fills to their own symbol when independent instruments emit the same signal ID', async () => {
+  const entry = researchEntry('LONG', '15', true);
+  const selected: string[] = [];
+  const result = await replayPortfolioStrategy({
+    entry,
+    config: entry.defaults,
+    userName: 'market-test',
+    connectorName: 'bybit',
+    snapshotDirectory: path.join(projectRoot, folder),
+    window,
+    marketStudy: {
+      funding: 'disabled',
+      scopeIdsBySymbol: true,
+      maxHoldBars: 2,
+      selectEntries(batch) {
+        const chosen = entry.selectEntries(batch);
+        selected.push(...chosen.ranked);
+        return chosen;
+      },
+    },
+  });
+  const ids = result.trades.map((t) => t.signalId);
+  expect(ids).toHaveLength(4);
+  expect(new Set(ids).size).toBe(4);
+  expect(ids.sort()).toEqual(selected.sort());
+  for (const trade of result.trades) {
+    expect(trade.signalId).toBe(
+      JSON.stringify([trade.symbol, `same:${trade.entry - step}`]),
+    );
+  }
+});
+it('replays a rejected entry through the native connector only for a matching soft admission', async () => {
+  const entry = researchEntry('LONG', '15', true, true);
+  entry.selectEntries = ({ candidates }) => ({
+    ranked: candidates.filter((c) => c.gate.approved).map((c) => c.id),
+    pending: [],
+  });
+  const run = async (mode: 'base' | 'probe' | 'admit') => {
+    const admission =
+      mode === 'base'
+        ? undefined
+        : missedAdmission(
+            entry,
+            mode === 'probe'
+              ? { kind: mode }
+              : {
+                  kind: mode,
+                  where: [{ field: 'body', op: '>=', value: 0.2 }],
+                },
+          );
+    return replayPortfolioStrategy({
+      entry: admission?.entry ?? entry,
+      config: entry.defaults,
+      userName: 'market-test',
+      connectorName: 'bybit',
+      snapshotDirectory: path.join(projectRoot, folder),
+      window,
+      marketStudy: {
+        scopeIdsBySymbol: true,
+        funding: 'disabled',
+        maxHoldBars: 2,
+        selectEntries(batch, captures) {
+          if (!admission) return entry.selectEntries(batch);
+          const data = new Map(
+            batch.candidates.map((c) => [
+              c.id,
+              {
+                move15: null,
+                move60: null,
+                move240: null,
+                moveDay: null,
+                btc60: null,
+                relative60: null,
+                turnover: null,
+                volume: null,
+                rangeLocation: null,
+                closeLocation: null,
+                rangeBps: null,
+                breadth: null,
+                impulse98969: null,
+                body: batch.closedAt === start + step ? 0.5 : null,
+              },
+            ]),
+          );
+          const { chosen, restored } = admission.select(batch, captures, data);
+          expect(
+            [...restored.values()].every(
+              (g) => g.reason === 'AI_QUALITY_BELOW_MIN (0 < 4)',
+            ),
+          ).toBe(true);
+          return chosen;
+        },
+      },
+    });
+  };
+  expect((await run('base')).trades).toHaveLength(0);
+  expect((await run('probe')).trades.map((t) => t.symbol)).toEqual([
+    'BTCUSDT',
+    'BTCUSDT',
+  ]);
+  const actual = await run('admit');
+  expect(actual.trades).toHaveLength(1);
+  expect(actual.trades[0]).toMatchObject({
+    symbol: 'BTCUSDT',
+    requestedRisk: 10,
+    originalStop: 50,
+    entry: start + step,
+  });
+  expect((await run('base')).trades).toHaveLength(0);
+});
+it('observes one explicit hook rejection, leaving other reasons and existing approvals intact', async () => {
+  const base = researchEntry('LONG', '15', true);
+  const children = base.resolveChildren(base.defaults);
+  const child = children[0].entry;
+  base.manifest = { ...base.manifest, name: child.manifest.name };
+  child.manifest = {
+    ...child.manifest,
+    hooks: {
+      beforeEntryGate: ({ ctx, market }) => {
+        if (ctx.symbol === 'ETHUSDT')
+          return { allow: false, reason: 'INVALID_GEOMETRY' };
+        if (market.candle.timestamp === start)
+          return { allow: false, reason: 'SETUP_FILTER' };
+        return { allow: true };
+      },
+    },
+  };
+  base.resolveChildren = () => children;
+  base.selectEntries = ({ candidates }) => ({
+    ranked: candidates.filter((c) => c.gate.approved).map((c) => c.id),
+    pending: [],
+  });
+  for (const kind of ['control', 'probe'] as const) {
+    const trial = missedAdmission(base, { kind }, 'SETUP_FILTER');
+    let declines = 0;
+    const run = await replayPortfolioStrategy({
+      entry: trial.entry,
+      config: base.defaults,
+      userName: 'market-test',
+      connectorName: 'bybit',
+      snapshotDirectory: path.join(projectRoot, folder),
+      window,
+      marketStudy: {
+        scopeIdsBySymbol: true,
+        funding: 'disabled',
+        maxHoldBars: 2,
+        selectEntries(batch, captures) {
+          const result = trial.select(batch, captures, new Map());
+          declines += result.restored.size;
+          return result.chosen;
+        },
+      },
+    });
+    expect(declines).toBe(1);
+    expect(run.trades.map((t) => t.symbol)).toEqual(
+      kind === 'control' ? ['BTCUSDT'] : ['BTCUSDT', 'BTCUSDT'],
+    );
+  }
 });

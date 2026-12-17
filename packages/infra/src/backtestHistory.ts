@@ -1,3 +1,4 @@
+import { zstdCompressSync, zstdDecompressSync, constants } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -38,6 +39,7 @@ const sliceBound = (index: number, length: number) => {
 /** Temporary backing storage for append-only replay histories. Close after all consumers finish. */
 export const createDiskBacktestHistory = (
   directory = tmpdir(),
+  options: { compress?: boolean } = {},
 ): BacktestHistoryStorage & { close(): void } => {
   let backing: { directory: string; fd: number } | undefined;
   let closed = false;
@@ -50,11 +52,16 @@ export const createDiskBacktestHistory = (
 
   const store = <T>(values: T[]): Page => {
     checkOpen();
-    const data = serialize(values);
-    const checksum = createHash('sha256').update(data).digest('base64');
+    const raw = serialize(values);
+    const checksum = createHash('sha256').update(raw).digest('base64');
     const previous = recentPages.get(checksum);
     if (previous) return previous;
 
+    const data = options.compress
+      ? zstdCompressSync(raw, {
+          params: { [constants.ZSTD_c_compressionLevel]: 1 },
+        })
+      : raw;
     if (!backing) {
       const folder = mkdtempSync(join(directory, 'tradejs-backtest-history-'));
       try {
@@ -92,7 +99,9 @@ export const createDiskBacktestHistory = (
       throw new Error('Incomplete read from backtest history');
     }
     // The private file only contains pages serialized by this storage instance.
-    return deserialize(data) as T[];
+    return deserialize(
+      options.compress ? zstdDecompressSync(data) : data,
+    ) as T[];
   };
 
   const createSeries = <T>(seed: readonly T[] = []): T[] => {

@@ -1,3 +1,4 @@
+import { runStrategyMarket } from '../lib/marketResearch/strategies/orchestrator';
 import { parseArgs } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { scanMarket } from '../lib/marketResearch/scan';
@@ -27,6 +28,16 @@ tradejs research:market scan [--snapshot SHA256] [--rules rules.json] [--costBps
 tradejs research:market discover [--snapshot SHA256] [--costBps 15] [--json]
 tradejs research:market walk [--snapshot SHA256] [--costBps 15] [--json]
 tradejs research:market sweep [--snapshot SHA256] [--costBps 15] [--json]
+tradejs research:market strategies --study ID --runtimeDir output/ID/runtime --risk 10 [--snapshot SHA256] [--missedFrom CONTROL_ID ...] [--missedHook STRATEGY:REASON] [--intake]
+Use --intake with --missedFrom to verify available development signals without running replay.
+Repeat --missedFrom to reuse compatible controls for missed-entry research.
+Replay soft rejections on development only, then evaluate one frozen admission rule.
+Requires data/research/ID/runtime.json with verified TradeJS deployments,
+their active effective configs and revisions. Use an isolated installation from
+the deployed package lock. Run sequentially. Resume using the same arguments.
+Successful strategy studies verify reports and reclaim their replay cache.
+See retention-status.json. Repeat the command to retry pending cleanup.
+Intake and incomplete runs keep their inputs. Reusable controls stay available.
 
 Scan the first 60% of the snapshot at 1, 4 and 16 bars. Last 40% excluded.
 Discover searches fixed combinations at 1h on the first 60%, freezes up to five,
@@ -61,6 +72,12 @@ export async function main(args = process.argv.slice(2)) {
     args,
     allowPositionals: true,
     options: {
+      study: { type: 'string' },
+      runtimeDir: { type: 'string' },
+      intake: { type: 'boolean' },
+      missedHook: { type: 'string' },
+      missedFrom: { type: 'string', multiple: true },
+      risk: { type: 'string' },
       start: { type: 'string' },
       end: { type: 'string' },
       snapshot: { type: 'string' },
@@ -93,6 +110,39 @@ export async function main(args = process.argv.slice(2)) {
     process.env.PROJECT_CWD || process.cwd(),
     'data/market-history/bybit/m15',
   );
+  if (command === 'strategies') {
+    if (
+      !values.study ||
+      ((values.intake || values.missedHook !== undefined) &&
+        !values.missedFrom) ||
+      !values.runtimeDir ||
+      !values.risk ||
+      values.start !== undefined ||
+      values.end !== undefined ||
+      values.rebuild
+    )
+      throw Error(usage);
+    const result = await runStrategyMarket(root, {
+      name: values.study,
+      dependencies: values.runtimeDir,
+      missedFrom: values.missedFrom,
+      intake: values.intake,
+      missedHook: values.missedHook,
+      risk: Number(values.risk),
+      snapshot: values.snapshot,
+    });
+    console.log(JSON.stringify(result));
+    return;
+  }
+  if (
+    values.study !== undefined ||
+    values.runtimeDir !== undefined ||
+    values.missedFrom !== undefined ||
+    values.intake !== undefined ||
+    values.missedHook !== undefined ||
+    values.risk !== undefined
+  )
+    throw Error(usage);
   if (command === 'fill') {
     if (
       values.start !== undefined ||
