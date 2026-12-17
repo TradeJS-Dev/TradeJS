@@ -38,6 +38,7 @@ import {
   type StrategyManifest,
 } from '@tradejs/types';
 import type { ResolvedEntryRuntime } from './runtimeEntryPolicy';
+import { buildRuntimeAdmissionDecision } from './runtimeDecisionTelemetry';
 
 type EntryDecision = Extract<StrategyDecision, { kind: 'entry' }>;
 type ExitDecision = Extract<StrategyDecision, { kind: 'exit' }>;
@@ -617,6 +618,10 @@ export async function executeEntryDecision(
       ),
   });
   if (result.reason) {
+    signal.allocatorDecision = buildRuntimeAdmissionDecision({
+      status: 'rejected',
+      reason: result.reason,
+    });
     signal.orderStatus = 'failed';
     signal.orderFailureReason = result.reason;
     return signal;

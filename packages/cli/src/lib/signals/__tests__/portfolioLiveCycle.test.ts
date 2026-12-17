@@ -49,7 +49,7 @@ function fixture() {
     },
   };
   const submit = jest.fn<Promise<string | Signal>, []>(async () => completed);
-  const onExecutedSignal = jest.fn();
+  const onOrderSignal = jest.fn();
   const offer = { candidate, prepared: {} as never, minNetRewardToRisk: 1 };
   const load = jest.fn(async () => ({
     offers: [offer],
@@ -62,7 +62,7 @@ function fixture() {
     config: { MAX_LOSS_VALUE: 2 },
     store,
     load,
-    onExecutedSignal,
+    onOrderSignal,
     entry: {
       selectEntries: () => ({ ranked: [candidate.id], pending: [] }),
       confirmEntry: () => null,
@@ -79,17 +79,32 @@ it('claims a boundary before a child can evaluate or submit', async () => {
   ]);
   expect(load).toHaveBeenCalledTimes(1);
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(options.onExecutedSignal).toHaveBeenCalledTimes(1);
-  expect(options.onExecutedSignal).toHaveBeenCalledWith(completed);
+  expect(options.onOrderSignal).toHaveBeenCalledTimes(1);
+  expect(options.onOrderSignal).toHaveBeenCalledWith(completed);
 });
 
-it.each(['failed', 'skipped', 'canceled'] as const)(
+it('publishes the exchange rejection once with its original reason', async () => {
+  const { options, submit } = fixture();
+  const failed: Signal = {
+    ...completed,
+    orderStatus: 'failed',
+    orderFailureReason: 'ab not enough for new order',
+    orderFailureCode: 110007,
+  };
+  submit.mockResolvedValue(failed);
+  await runPortfolioLiveCycle(options);
+  await runPortfolioLiveCycle(options);
+  expect(options.onOrderSignal).toHaveBeenCalledTimes(1);
+  expect(options.onOrderSignal).toHaveBeenCalledWith(failed);
+});
+
+it.each(['skipped', 'canceled', undefined] as const)(
   'does not publish an entry with status %s',
   async (orderStatus) => {
     const { options, submit } = fixture();
     submit.mockResolvedValue({ ...completed, orderStatus });
     await runPortfolioLiveCycle(options);
-    expect(options.onExecutedSignal).not.toHaveBeenCalled();
+    expect(options.onOrderSignal).not.toHaveBeenCalled();
   },
 );
 
@@ -97,7 +112,23 @@ it('does not publish a portfolio admission failure', async () => {
   const { options, submit } = fixture();
   submit.mockResolvedValue('PORTFOLIO_POSITION_LIMIT');
   await runPortfolioLiveCycle(options);
-  expect(options.onExecutedSignal).not.toHaveBeenCalled();
+  expect(options.onOrderSignal).not.toHaveBeenCalled();
+});
+
+it('does not report a position limit as an exchange failure', async () => {
+  const { options, submit } = fixture();
+  submit.mockResolvedValue({
+    ...completed,
+    orderStatus: 'failed',
+    orderFailureReason: 'PORTFOLIO_POSITION_LIMIT',
+    allocatorDecision: {
+      stage: 'runtime_admission',
+      status: 'rejected',
+      reason: 'PORTFOLIO_POSITION_LIMIT',
+    },
+  });
+  await runPortfolioLiveCycle(options);
+  expect(options.onOrderSignal).not.toHaveBeenCalled();
 });
 
 it('restores a deferred offer on the next closed candle and uses the current quote and configured risk', async () => {
@@ -136,7 +167,7 @@ it('restores a deferred offer on the next closed candle and uses the current quo
   };
   await runPortfolioLiveCycle({ ...options, entry });
   expect(submit).not.toHaveBeenCalled();
-  expect(options.onExecutedSignal).not.toHaveBeenCalled();
+  expect(options.onOrderSignal).not.toHaveBeenCalled();
   const load = jest.fn(
     async (): Promise<LivePortfolioMarket> => ({
       offers: [],
@@ -153,14 +184,18 @@ it('restores a deferred offer on the next closed candle and uses the current quo
       config: { MAX_LOSS_VALUE: 2 },
     }),
   );
-  expect(submit).toHaveBeenCalledWith(expect.objectContaining(offer), {
-    risk: 1,
-    qty: 0.1,
-    price: 102.2,
-    timestamp: 2 * step,
-  });
+  expect(submit).toHaveBeenCalledWith(
+    expect.objectContaining(offer),
+    {
+      risk: 1,
+      qty: 0.1,
+      price: 102.2,
+      timestamp: 2 * step,
+    },
+    options.onOrderSignal,
+  );
   await runPortfolioLiveCycle({ ...options, closedAt: 2 * step, entry, load });
   expect(submit).toHaveBeenCalledTimes(1);
-  expect(options.onExecutedSignal).toHaveBeenCalledTimes(1);
-  expect(options.onExecutedSignal).toHaveBeenCalledWith(confirmed);
+  expect(options.onOrderSignal).toHaveBeenCalledTimes(1);
+  expect(options.onOrderSignal).toHaveBeenCalledWith(confirmed);
 });

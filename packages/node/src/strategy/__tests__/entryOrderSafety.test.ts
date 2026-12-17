@@ -158,10 +158,10 @@ async function complete<T>(request: Promise<T>): Promise<T | unknown> {
 test('preserves a definitive rejection in the notification and releases entry safety', async () => {
   const { c: connector } = fixture('SHORT');
   const symbol = 'BTCUSDT';
-  const exchangeMessage =
-    'You must sign the required agreement before trading this contract.';
+  const exchangeMessage = 'ab not enough for new order';
   jest.mocked(connector.placeOrder).mockImplementationOnce(async (order) => {
     await order.beforeSubmit?.({ qty: order.qty });
+    order.signal!.orderFailureCode = 110007;
     order.signal!.orderFailureReason = exchangeMessage;
     await order.onRejected?.();
     return false;
@@ -170,7 +170,8 @@ test('preserves a definitive rejection in the notification and releases entry sa
     .mocked(connector.getEntryPositionObservation!)
     .mockRejectedValue(new Error('Position endpoint unavailable'));
   const signal: Signal = {
-    signalId: 'agreement-rejected',
+    signalId: 'balance-rejected',
+    deploymentId: 'CopyTrading',
     orderId: 'client-id',
     strategy: 'RelativeRotation',
     symbol,
@@ -203,9 +204,11 @@ test('preserves a definitive rejection in the notification and releases entry sa
 
   expect(result).toBe(100);
   expect(signal.orderStatus).toBe('failed');
-  expect(formatMessage(signal)).toContain(
-    `Reason: <code>${exchangeMessage}</code>`,
-  );
+  const message = formatMessage(signal);
+  expect(message).toContain('Deployment: CopyTrading');
+  expect(message).toContain('🔴 Order failed');
+  expect(message).toContain('Exchange code: <code>110007</code>');
+  expect(message).toContain(`Reason: <code>${exchangeMessage}</code>`);
   expect(await inspectEntryOrderSafety(context)).toBeNull();
   expect(connector.cancelEntryOrder).not.toHaveBeenCalled();
   expect(connector.getEntryOrderObservation).not.toHaveBeenCalled();

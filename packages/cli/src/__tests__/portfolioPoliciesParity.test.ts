@@ -8,6 +8,7 @@ import type {
 } from '@tradejs/types';
 import { createPortfolioReplayConnector } from '../lib/replay/portfolioReplayConnector';
 import { loadPortfolioLiveMarket } from '../lib/signals/portfolioShadowMarket';
+import { runPortfolioLiveCycle } from '../lib/signals/portfolioLiveCycle';
 import { createStrategyRuntime } from '@tradejs/node/strategies';
 const mockBeforeClose = jest.fn();
 const mockProjectHooks: { beforeClosePosition?: typeof mockBeforeClose } = {};
@@ -26,6 +27,12 @@ jest.mock('../../../node/src/runtimeJournal', () => ({
 }));
 jest.mock('@tradejs/infra/redis', () => ({
   ...jest.requireActual('@tradejs/infra/redis'),
+  entrySafetyStorage: {
+    claim: async () => true,
+    replace: async () => true,
+    settle: async () => true,
+    readCompensation: async () => null,
+  },
   portfolioStateStorage: {
     read: async (key: string) => mockState.get(key) ?? null,
     compare: async (key: string, previous: string | null, next: string) => {
@@ -53,7 +60,7 @@ beforeEach(() =>
 );
 afterEach(() => jest.restoreAllMocks());
 
-it('prepares live portfolio proposals and sends only the selected order through the shared account limit', async () => {
+async function prepareLivePortfolio() {
   mockState.clear();
   mockTrades.clear();
   const closedAt = Date.UTC(2026, 0, 1);
@@ -142,6 +149,11 @@ it('prepares live portfolio proposals and sends only the selected order through 
       ({ candidate }) =>
         candidate.strategy === name && candidate.symbol === symbol,
     )!;
+  return { market, take, place, connector, closedAt };
+}
+
+it('prepares live portfolio proposals and sends only the selected order through the shared account limit', async () => {
+  const { market, take, place } = await prepareLivePortfolio();
   await market.submit(take('Beta', 'BTCUSDT'));
   await market.submit(take('Alpha', 'BTCUSDT'));
   await market.submit(take('Alpha', 'ETHUSDT'));
@@ -153,6 +165,63 @@ it('prepares live portfolio proposals and sends only the selected order through 
     }),
   );
 });
+
+it.each(['rejected', 'unfilled'] as const)(
+  'reports a live order once and preserves the cycle outcome (%s)',
+  async (status) => {
+    const { market, take, place, connector, closedAt } =
+      await prepareLivePortfolio();
+    connector.getEntryPositionObservation = async () => null;
+    connector.cancelEntryOrder = jest.fn();
+    connector.getEntryOrderObservation = async ({ orderId }) => ({
+      id: orderId,
+      status: 'rejected',
+      filledQty: 0,
+    });
+    place.mockImplementationOnce(async (order) => {
+      await order.beforeSubmit?.({ qty: order.qty, executionPrice: 100 });
+      if (status === 'unfilled') return true;
+      order.signal!.orderFailureCode = 110007;
+      order.signal!.orderFailureReason = 'ab not enough for new order';
+      await order.onRejected?.();
+      return false;
+    });
+    const onOrderSignal = jest.fn();
+    const selected = take('Beta', 'BTCUSDT');
+    const cycle = runPortfolioLiveCycle({
+      closedAt,
+      config: {},
+      store: { read: async () => null, compare: async () => true },
+      load: async () => market,
+      entry: {
+        selectEntries: () => ({ ranked: [selected.candidate.id], pending: [] }),
+        confirmEntry: () => null,
+      },
+      onOrderSignal,
+    });
+    if (status === 'unfilled') {
+      await expect(cycle).rejects.toThrow('ENTRY_NOT_FILLED');
+    } else {
+      await expect(cycle).resolves.toMatchObject({ closedAt });
+    }
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(onOrderSignal).toHaveBeenCalledTimes(1);
+    expect(onOrderSignal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deploymentId: 'portfolio-live-test',
+        accountId: 'portfolio',
+        signalId: selected.candidate.id,
+        orderStatus: 'failed',
+        ...(status === 'unfilled'
+          ? { orderFailureReason: 'ENTRY_NOT_FILLED' }
+          : {
+              orderFailureCode: 110007,
+              orderFailureReason: 'ab not enough for new order',
+            }),
+      }),
+    );
+  },
+);
 
 const policy: PortfolioPolicyConfig = {
   id: 'parity',
@@ -366,9 +435,13 @@ async function trace(
     );
     now = 1100;
     await enter('C', 'LONG');
-    expect((await enter('D', 'LONG')).orderFailureReason).toBe(
-      'PORTFOLIO_POSITION_LIMIT',
-    );
+    expect(await enter('D', 'LONG')).toMatchObject({
+      orderFailureReason: 'PORTFOLIO_POSITION_LIMIT',
+      allocatorDecision: {
+        status: 'rejected',
+        reason: 'PORTFOLIO_POSITION_LIMIT',
+      },
+    });
     now = 1200;
     for (const [symbol, close] of [
       ['BUSDT', 140],

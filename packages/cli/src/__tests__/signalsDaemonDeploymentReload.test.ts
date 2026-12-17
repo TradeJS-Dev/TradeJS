@@ -215,7 +215,7 @@ describe('signals daemon deployment reload', () => {
     { notify: false, cycleFails: false },
     { notify: true, cycleFails: true },
   ])(
-    'publishes executed portfolio signals with $notify notifications and cycle failure $cycleFails',
+    'publishes completed and failed portfolio orders with $notify notifications and cycle failure $cycleFails',
     async ({ notify, cycleFails }) => {
       const current = deployment(6);
       const info = jest.spyOn(logger, 'info');
@@ -254,7 +254,12 @@ describe('signals daemon deployment reload', () => {
       const signals: Signal[] = (['15', '60'] as const).map((interval) => ({
         signalId: `portfolio-${interval}`,
         orderId: `order-${interval}`,
-        orderStatus: 'completed',
+        ...(interval === '15'
+          ? { orderStatus: 'completed' as const }
+          : {
+              orderStatus: 'failed' as const,
+              orderFailureReason: 'Insufficient available balance',
+            }),
         interval,
         strategy: interval === '15' ? 'TrendFollow' : 'TradingPatterns',
         symbol: 'BTCUSDT',
@@ -274,8 +279,8 @@ describe('signals daemon deployment reload', () => {
       }));
       jest
         .mocked(runPortfolioLiveCycle)
-        .mockImplementationOnce(async ({ onExecutedSignal }) => {
-          for (const signal of signals) onExecutedSignal?.(signal);
+        .mockImplementationOnce(async ({ onOrderSignal }) => {
+          for (const signal of signals) onOrderSignal?.(signal);
           if (cycleFails) throw new Error('later order failed');
           return { closedAt: 900_000, candidates: 2, pending: 0 };
         });

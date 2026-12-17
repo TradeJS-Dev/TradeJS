@@ -26,6 +26,7 @@ export interface LivePortfolioMarket {
   submit(
     offer: LivePortfolioOffer,
     confirmation?: Confirmation,
+    onOrderError?: (signal: Signal) => void,
   ): Promise<string | Signal>;
 }
 
@@ -43,7 +44,7 @@ export async function runPortfolioLiveCycle({
   revision,
   store,
   load,
-  onExecutedSignal,
+  onOrderSignal,
 }: {
   closedAt: number;
   config: StrategyConfig;
@@ -54,7 +55,7 @@ export async function runPortfolioLiveCycle({
     compare(previous: string | null, next: string): Promise<boolean>;
   };
   load(pending: readonly LivePortfolioOffer[]): Promise<LivePortfolioMarket>;
-  onExecutedSignal?: (signal: Signal) => void;
+  onOrderSignal?: (signal: Signal) => void;
 }) {
   if (!Number.isSafeInteger(closedAt) || closedAt <= 0 || closedAt % step) {
     throw new Error('Expected a closed M15 portfolio boundary');
@@ -87,9 +88,14 @@ export async function runPortfolioLiveCycle({
     offer: LivePortfolioOffer,
     confirmation?: Confirmation,
   ) => {
-    const result = await snapshot.submit(offer, confirmation);
-    if (typeof result !== 'string' && result.orderStatus === 'completed') {
-      onExecutedSignal?.(result);
+    const result = await snapshot.submit(offer, confirmation, onOrderSignal);
+    if (typeof result === 'string') return;
+    if (
+      result.orderStatus === 'completed' ||
+      (result.orderStatus === 'failed' &&
+        result.allocatorDecision?.status !== 'rejected')
+    ) {
+      onOrderSignal?.(result);
     }
   };
   const batch: PortfolioEntryBatch = {

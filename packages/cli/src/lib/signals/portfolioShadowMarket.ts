@@ -378,7 +378,7 @@ async function loadPortfolioMarket(
           return undefined;
         return direction === 'LONG' ? quote.askPrice : quote.bidPrice;
       },
-      async submit({ candidate, prepared }, confirmation) {
+      async submit({ candidate, prepared }, confirmation, onOrderError) {
         if (Date.now() >= closedAt + portfolioShadowStep)
           return 'PORTFOLIO_BOUNDARY_EXPIRED';
         const child = childrenBySymbol.get(
@@ -395,6 +395,7 @@ async function loadPortfolioMarket(
         return withReplayStrategyManifests(manifests, () =>
           child.runtime.submitPortfolioEntry({
             offer: prepared,
+            onOrderError,
             candle,
             btcCandle,
             confirmation,

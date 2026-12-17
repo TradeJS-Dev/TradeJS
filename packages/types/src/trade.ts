@@ -922,6 +922,7 @@ export interface Signal {
   orderStatus?: SignalOrderStatus;
   orderSkipReason?: string;
   orderFailureReason?: string;
+  orderFailureCode?: number;
   orderLeverage?: OrderLeverage;
   orderQty?: number;
   orderValue?: number;

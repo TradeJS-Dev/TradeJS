@@ -1034,12 +1034,12 @@ export const createSignalsRunner = (
           cacheOnly: config.cacheOnly,
         };
       };
-      const executedSignals: Signal[] = [];
-      const publishExecutedSignals = async () => {
-        if (!executedSignals.length) return;
+      const orderSignals: Signal[] = [];
+      const publishOrderSignals = async () => {
+        if (!orderSignals.length) return;
         try {
           const buffer = createRuntimeSignalEvaluationBuffer();
-          for (const signal of executedSignals) {
+          for (const signal of orderSignals) {
             buffer.saveSignal(config.userName, signal);
           }
           await buffer.flushSignals();
@@ -1056,7 +1056,7 @@ export const createSignalsRunner = (
             ]),
           );
           const byInterval = new Map<Interval, Signal[]>();
-          for (const signal of executedSignals) {
+          for (const signal of orderSignals) {
             const batch = byInterval.get(signal.interval);
             if (batch) batch.push(signal);
             else byInterval.set(signal.interval, [signal]);
@@ -1077,7 +1077,7 @@ export const createSignalsRunner = (
         ? await runPortfolioLiveCycle({
             ...cycle,
             revision: `${deployment.deploymentCompositionId}:${strategy.strategyRevision}`,
-            onExecutedSignal: (signal) => executedSignals.push(signal),
+            onOrderSignal: (signal) => orderSignals.push(signal),
             async load(pending) {
               const market = await marketInput();
               const { accountId } = strategy;
@@ -1106,7 +1106,7 @@ export const createSignalsRunner = (
                 }),
               });
             },
-          }).finally(publishExecutedSignals)
+          }).finally(publishOrderSignals)
         : await runPortfolioShadowCycle({
             ...cycle,
             load: async () => loadPortfolioShadowMarket(await marketInput()),

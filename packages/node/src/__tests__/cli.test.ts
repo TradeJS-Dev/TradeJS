@@ -148,7 +148,7 @@ describe('cli telegram notifications', () => {
     expect(progressTick).toHaveBeenCalledTimes(2);
   });
 
-  it('does not send skipped signals to Telegram', async () => {
+  it('sends completed and failed orders to Telegram and omits skips', async () => {
     const progressTick = jest.fn();
     const logger = {
       info: jest.fn(),
@@ -229,20 +229,37 @@ describe('cli telegram notifications', () => {
       [
         { signalId: 'sig-1', symbol: 'BTCUSDT', orderStatus: 'skipped' },
         { signalId: 'sig-2', symbol: 'ETHUSDT', orderStatus: 'completed' },
+        {
+          signalId: 'sig-3',
+          symbol: 'TAIKOUSDT',
+          orderStatus: 'failed',
+          orderFailureCode: 110007,
+          orderFailureReason: 'ab not enough for new order',
+        },
       ],
       '15',
       'root',
     );
 
-    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(sendSignal).toHaveBeenCalledTimes(2);
     expect(sendSignal).toHaveBeenCalledWith(
       expect.objectContaining({ symbol: 'ETHUSDT' }),
       '15',
       null,
       { userName: 'root' },
     );
+    expect(sendSignal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symbol: 'TAIKOUSDT',
+        orderFailureCode: 110007,
+        orderFailureReason: 'ab not enough for new order',
+      }),
+      '15',
+      null,
+      { userName: 'root' },
+    );
     expect(sendSignalAnalysis).not.toHaveBeenCalled();
-    expect(progressTick).toHaveBeenCalledTimes(1);
+    expect(progressTick).toHaveBeenCalledTimes(2);
   });
 
   it('formats and sends runtime close notifications as text messages', async () => {

@@ -1692,7 +1692,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         await portfolio?.tick(Date.now());
       };
       const submitPortfolioEntry: PortfolioChildRuntime['submitPortfolioEntry'] =
-        async ({ offer, candle, btcCandle, confirmation }) => {
+        async ({ offer, candle, btcCandle, confirmation, onOrderError }) => {
           const { decision, ai, ml } = offer;
           const { signal, entryContext, orderPlan } = decision;
           if (
@@ -1825,6 +1825,11 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             entryLifecycleScope,
             invokeStageHooks,
             notifyRuntimeError,
+          }).catch((error: unknown) => {
+            if (prepared.signal.orderStatus === 'failed') {
+              onOrderError?.(prepared.signal);
+            }
+            throw error;
           });
           return outcome ?? 'PORTFOLIO_ORDER_UNAVAILABLE';
         };

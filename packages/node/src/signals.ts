@@ -436,6 +436,7 @@ export const formatMessage = (
     deploymentId,
     orderStatus,
     orderSkipReason,
+    orderFailureCode,
     orderFailureReason,
     orderQty,
     orderValue,
@@ -513,6 +514,9 @@ export const formatMessage = (
             `Skip reason: <b>${escapeHtml(formatOrderSkipReason(orderSkipReason))}</b>`,
           );
         } else if (orderStatus === 'failed' && orderFailureReason) {
+          if (orderFailureCode != null) {
+            lines.push(`Exchange code: <code>${orderFailureCode}</code>`);
+          }
           lines.push(`Reason: <code>${escapeHtml(orderFailureReason)}</code>`);
         }
       }

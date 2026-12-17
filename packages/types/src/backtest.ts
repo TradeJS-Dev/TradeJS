@@ -96,6 +96,8 @@ export type PortfolioChildRuntime = Strategy & {
   reconcilePortfolio(): Promise<void>;
   submitPortfolioEntry(input: {
     offer: PreparedPortfolioEntry;
+    /** A failed order may still need to propagate an execution safety error. */
+    onOrderError?: (signal: Signal) => void;
     candle: KlineChartItem;
     btcCandle: KlineChartItem;
     confirmation?: {

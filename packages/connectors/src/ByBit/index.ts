@@ -1968,6 +1968,7 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
                 continue;
               }
               if (signal) {
+                signal.orderFailureCode = orderRes.retCode;
                 signal.orderFailureReason =
                   typeof orderRes.retMsg === 'string' && orderRes.retMsg.trim()
                     ? orderRes.retMsg.trim()
@@ -1983,6 +1984,7 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
             }
 
             if (signal) {
+              signal.orderFailureCode = undefined;
               signal.orderFailureReason = undefined;
             }
             invalidatePositionSnapshot(symbol);

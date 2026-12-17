@@ -1967,6 +1967,7 @@ describe('ByBitConnectorCreator', () => {
 
   it.each([
     [10001, 'symbol is invalid'],
+    [110007, 'ab not enough for new order'],
     [
       110126,
       'You must sign the required agreement before trading this contract.',
@@ -2018,6 +2019,7 @@ describe('ByBitConnectorCreator', () => {
       expect(client.submitOrder).toHaveBeenCalledTimes(1);
       expect(onRejected).toHaveBeenCalledTimes(1);
       expect(onRejected).toHaveBeenCalledWith();
+      expect(signal.orderFailureCode).toBe(retCode);
       expect(signal.orderFailureReason).toBe(retMsg);
     },
   );

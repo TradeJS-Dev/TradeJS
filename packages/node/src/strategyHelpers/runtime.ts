@@ -420,6 +420,7 @@ const executeEntryOrderInternal = async ({
   signal.orderId = orderId;
   signal.orderQty = qty;
   signal.orderValue = qty * currentPrice;
+  signal.orderFailureCode = undefined;
   signal.orderFailureReason = undefined;
 
   let arrivalSnapshot = {
