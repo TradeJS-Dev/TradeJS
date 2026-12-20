@@ -116,6 +116,53 @@ export async function familyTrialCount(
   return totals(prepared).get(family) ?? 0;
 }
 
+// The ledger authenticates the removed original, never the projected metrics.
+async function retainedSource(
+  file: string,
+  identity: {
+    researchId: string;
+    specSha256: string;
+    family: string;
+    fileHash: string;
+  },
+  completed: Map<string, CoreResearchLedgerRecord>,
+) {
+  const stat = await fs.lstat(file).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== 'ENOENT') throw e;
+    return undefined;
+  });
+  if (!stat) return { status: 'missing-result', exposure: 'unknown' };
+  if (!stat.isFile()) throw new Error('Invalid retained summary file');
+  const raw = await fs.readFile(file, 'utf8');
+  const summary = JSON.parse(raw) as {
+    schema?: unknown;
+    originalSha256?: unknown;
+    retained?: { researchId?: unknown; specSha256?: unknown };
+  };
+  const hash = summary?.originalSha256;
+  const evidence =
+    typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)
+      ? completed.get(identity.specSha256 + ':' + hash)
+      : undefined;
+  const linked =
+    summary?.schema === 'tradejs-retained-research-summary/v1' &&
+    summary.retained?.researchId === identity.researchId &&
+    summary.retained.specSha256 === identity.specSha256 &&
+    evidence?.researchId === identity.researchId &&
+    evidence.hypothesisFamily === identity.family &&
+    evidence.artifactHashes['spec.json'] === identity.fileHash;
+  return {
+    status: linked ? 'retained-original-linked' : 'retained-unverified',
+    exposure: 'retrospective',
+    retained: {
+      file: path.basename(file),
+      sha256: sha256Text(raw),
+      originalSha256: evidence ? hash : undefined,
+      contentVerified: false,
+    },
+  };
+}
+
 type Filter = {
   strategy?: string;
   family?: string;
@@ -173,8 +220,11 @@ export async function researchCatalog(root: string, filter: Filter = {}) {
       if (!stat) {
         studies.push({
           ...base,
-          status: 'missing-result',
-          exposure: 'unknown',
+          ...(await retainedSource(
+            path.join(path.dirname(file), 'result.retained-summary.json'),
+            { researchId, specSha256, family, fileHash: sha256Text(text) },
+            completed,
+          )),
           comparisons: [],
         });
         continue;

@@ -240,6 +240,7 @@ describe('aiPocketSearch', () => {
       quality: index % 2 === 0 ? 5 : 2,
       timestamp: index,
       features: { alternating: index % 2 === 0 },
+      exitTimestamp: index,
     }));
     const progress: string[] = [];
 
@@ -382,7 +383,11 @@ describe('aiPocketSearch', () => {
       { id: 'e', timestamp: 5 },
     ];
 
-    const split = splitAiPocketResearchRowsByTimestamp(rows, 0.2, 0.2);
+    const split = splitAiPocketResearchRowsByTimestamp(
+      rows.map((r) => ({ ...r, exitTimestamp: r.timestamp })),
+      0.2,
+      0.2,
+    );
 
     expect(split.trainRows.map((row) => row.id)).toEqual([
       'a1',

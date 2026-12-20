@@ -67,6 +67,36 @@ it('binds nested experiments by digest, counts duplicate copies once and refuses
   await fs.appendFile(a.ledgerPath, '{}\n');
   await expect(researchCatalog(root)).rejects.toThrow('unsupported schema');
 });
+it('indexes a retained result without upgrading unverified summary contents', async () => {
+  const p = await fixture('retained');
+  const file = path.join(
+    path.dirname(p.resultPath),
+    'result.retained-summary.json',
+  );
+  const retained = JSON.parse(await fs.readFile(p.resultPath, 'utf8'));
+  const summary = {
+    schema: 'tradejs-retained-research-summary/v1',
+    originalSha256: await sha256File(p.resultPath),
+    retained,
+  };
+  await fs.unlink(p.resultPath);
+  await fs.writeFile(file, JSON.stringify(summary));
+  expect((await researchCatalog(root)).studies[0]).toMatchObject({
+    status: 'retained-original-linked',
+    comparisons: [],
+    retained: { contentVerified: false },
+  });
+  for (const modified of [
+    { ...summary, originalSha256: '0'.repeat(64) },
+    { ...summary, retained: { ...retained, specSha256: 'changed' } },
+  ]) {
+    await fs.writeFile(file, JSON.stringify(modified));
+    expect((await researchCatalog(root)).studies[0].status).toBe(
+      'retained-unverified',
+    );
+  }
+});
+
 it('keeps negative economics separate from eligibility and preserves warning-only rejection', () => {
   const comparison = {
     selection: { passed: false, warnings: ['sparse'], failedRules: [] },
@@ -159,4 +189,49 @@ it('includes opened strategy and signal history without exposing a sealed tail',
   expect(
     (await relatedHistory(root, { ...filter, start: END })).exposures,
   ).toHaveLength(0);
+});
+
+it('separates night plans, completed repeats and manual windows from sealed history', async () => {
+  const nightly = path.join(root, 'data/research/nightly/2026-01-01');
+  const run = path.join(nightly, 'run-02');
+  const manual = path.join(root, 'data/research/portfolio');
+  await fs.mkdir(run, { recursive: true });
+  await fs.mkdir(manual);
+  const q = { strategy: 'Fixture', family: 'signal' };
+  const save = (dir: string, name: string, data: unknown) =>
+    fs.writeFile(path.join(dir, name), JSON.stringify(data));
+  await save(nightly, 'trials.json', {
+    trials: [{ ...q, start: 1, end: 3, verdict: 'rejected' }],
+  });
+  await save(run, 'plan.json', {
+    start: 5,
+    end: 7,
+    studies: [q, { ...q, family: 'pending' }],
+  });
+  await save(run, 'follow.json', { start: 3, end: 5 });
+  await save(run, 'trials.json', {
+    trials: [
+      { question: q, stage: 'main', verdict: 'rejected' },
+      { question: q, stage: 'follow' },
+    ],
+  });
+  await save(manual, 'spec.json', {
+    exp: { name: 'Fixture' },
+    start: 1,
+    end: 15,
+    holdoutFrom: 8,
+  });
+  await fs.writeFile(path.join(manual, 'report.md'), 'partial');
+  const history = await relatedHistory(root, {});
+  expect(history.exposures.map((x) => [x.start, x.end])).toEqual([
+    [1, 3],
+    [5, 7],
+    [3, 5],
+    [1, 8],
+  ]);
+  expect(history.reservations.map((r) => r.family)).toEqual(['pending']);
+  expect((await relatedHistory(root, { start: 8 })).exposures).toHaveLength(0);
+  expect(
+    (await relatedHistory(root, { family: 'signal' })).exposures,
+  ).toHaveLength(3);
 });

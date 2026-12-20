@@ -159,7 +159,20 @@ export async function executeStrategy(
     rows,
     candidate,
   });
-  freeze(result, { key, selection, report, diagnostic });
+  freeze(result, {
+    key,
+    selection,
+    report,
+    diagnostic,
+    economics: {
+      scope: 'diagnostic',
+      funding: plan.funding,
+      datasetHash: plan.datasetHash,
+      runtimeHash: plan.runtimeHash,
+      risk: plan.risk,
+      split: plan.split,
+    },
+  });
   console.log(
     new Date().toISOString(),
     plan.experiments[i].name,

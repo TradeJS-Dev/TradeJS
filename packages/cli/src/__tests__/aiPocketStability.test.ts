@@ -9,6 +9,7 @@ const rows = (): AiPocketSearchRow[] =>
     (_, timestamp) =>
       ({
         timestamp,
+        exitTimestamp: timestamp,
         signalId: `s${timestamp}`,
         profit: 1,
         profitableTrade: true,
