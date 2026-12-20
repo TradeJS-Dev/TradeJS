@@ -20,6 +20,8 @@ import {
 import { extractSignalFromAiDatasetRow } from '../aiTrainDataset';
 import {
   classifyAiPocketLabelHorizon,
+  pocketBoundaries,
+  type PocketBoundaries,
   type AiPocketLabelHorizonPurge,
 } from '../aiPocketSearchCli';
 import type { AiPocketSearchCommandOptions } from './commandOptions';
@@ -38,6 +40,7 @@ export type AiPocketSearchDatasetProgress = {
 };
 
 export type EvaluatedAiPocketSearchDataset = {
+  boundaries: PocketBoundaries;
   labelHorizonPurge: AiPocketLabelHorizonPurge;
   rows: AiPocketSearchRow[];
   resolvedStrategyName: string;
@@ -278,6 +281,33 @@ export const prepareAiPocketSearchDataset = async (
   };
 };
 
+async function resolveDatasetBoundaries(
+  prepared: PreparedAiPocketSearchDataset,
+  options: AiPocketSearchCommandOptions,
+) {
+  const { testSince, validationSplit, testSplit } = options;
+  const times = new Set<number>();
+  if (testSince == null && testSplit > 0) {
+    await streamAiDatasetRows({
+      filePaths: prepared.filePaths,
+      limitFromEnd: options.recent,
+      skipFromEnd: options.skip,
+      onRow: async ({ timestamp: t }) => {
+        if (typeof t !== 'number' || !Number.isFinite(t))
+          throw new Error(
+            'Holdout requires a finite numeric timestamp on every export row',
+          );
+        if (
+          (prepared.sinceTimestamp == null || t >= prepared.sinceTimestamp) &&
+          (options.untilTimestamp == null || t <= options.untilTimestamp)
+        )
+          times.add(t);
+      },
+    });
+  }
+  return pocketBoundaries(times, validationSplit, testSplit, testSince);
+}
+
 export const evaluateAiPocketSearchDataset = async ({
   prepared,
   options,
@@ -287,6 +317,8 @@ export const evaluateAiPocketSearchDataset = async ({
   options: AiPocketSearchCommandOptions;
   onProgress?: (progress: AiPocketSearchDatasetProgress) => void;
 }): Promise<EvaluatedAiPocketSearchDataset> => {
+  const boundaries = await resolveDatasetBoundaries(prepared, options);
+  const { testSince } = boundaries;
   let resolvedStrategyName = prepared.resolvedStrategyName;
   let scanned = 0;
   let dateSkipped = 0;
@@ -317,7 +349,7 @@ export const evaluateAiPocketSearchDataset = async ({
       }
 
       if (
-        options.testSince != null &&
+        testSince != null &&
         (typeof row.timestamp !== 'number' || !Number.isFinite(row.timestamp))
       ) {
         throw new Error(
@@ -336,17 +368,17 @@ export const evaluateAiPocketSearchDataset = async ({
         return;
       }
 
-      if (options.testSince != null) {
+      if (testSince != null) {
         const purge = classifyAiPocketLabelHorizon(
           timestamp!,
           row.tradeResult?.exitTimestamp,
-          options.testSince,
+          testSince,
         );
         if (purge) {
           labelHorizonPurge[purge] += 1;
           return;
         }
-        if (options.sealTest && timestamp! >= options.testSince) {
+        if (options.sealTest && timestamp! >= testSince) {
           // Keep only support identities; never evaluate sealed outcomes or features.
           rows.push({
             signalId: row.signalId,
@@ -396,7 +428,7 @@ export const evaluateAiPocketSearchDataset = async ({
           symbol: row.symbol,
           direction: row.direction,
           timestamp,
-          ...(options.testSince != null
+          ...(testSince != null
             ? { exitTimestamp: row.tradeResult?.exitTimestamp }
             : {}),
           profit,
@@ -424,6 +456,7 @@ export const evaluateAiPocketSearchDataset = async ({
   });
 
   return {
+    boundaries,
     labelHorizonPurge,
     rows,
     resolvedStrategyName,

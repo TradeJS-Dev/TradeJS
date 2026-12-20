@@ -148,6 +148,10 @@ export const runAiPocketSearchCommand = async ({
   const research = runAiPocketSearchResearch({
     rows,
     options,
+    datasetBoundaries:
+      evaluatedDataset.boundaries.testSince == null
+        ? undefined
+        : evaluatedDataset.boundaries,
     datasetLabelHorizonPurge: evaluatedDataset.labelHorizonPurge,
     onProgress: createAiPocketSearchResearchProgressPresenter(),
   });
@@ -225,7 +229,7 @@ export const runAiPocketSearchCommand = async ({
       objective,
       validationSplit,
       testSplit,
-      testSince,
+      testSince: evaluatedDataset.boundaries.testSince,
       partitionMode: testSince == null ? 'timestamp-ratio' : 'calendar-cutoff',
       ...(research.labelHorizonPurge
         ? { labelHorizonPurge: research.labelHorizonPurge }

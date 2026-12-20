@@ -194,6 +194,50 @@ export const classifyAiPocketLabelHorizon = (
   return exitTimestamp >= cutoff ? 'crossing' : null;
 };
 
+export type PocketBoundaries = {
+  testSince: number | null;
+  validationSince: number | null;
+};
+
+// Resolve once on all selected timestamps, before evaluating features or filtering sides.
+export function pocketBoundaries(
+  timestamps: Iterable<number | null | undefined>,
+  validationSplit: number,
+  testSplit: number,
+  testSince?: number | null,
+): PocketBoundaries {
+  if (testSince != null) {
+    if (validationSplit !== 0)
+      throw new Error('--testSince requires --validationSplit 0');
+    return {
+      testSince: parseAiPocketTestSince(testSince),
+      validationSince: null,
+    };
+  }
+  if (!testSplit && !validationSplit)
+    return { testSince: null, validationSince: null };
+  const unique = new Set<number>();
+  for (const t of timestamps) {
+    if (typeof t !== 'number' || !Number.isFinite(t))
+      throw new Error('Holdout requires a finite timestamp on every row');
+    unique.add(t);
+  }
+  const sorted = [...unique].sort((a, b) => a - b);
+  if (testSplit > 0 && sorted.length < 2)
+    throw new Error(
+      'Holdout requires non-empty development and test partitions',
+    );
+  const count = (ratio: number) =>
+    ratio > 0 ? Math.max(1, Math.floor(sorted.length * ratio)) : 0;
+  const start =
+    sorted.length - Math.min(count(testSplit), Math.max(0, sorted.length - 1));
+  const validation = Math.min(count(validationSplit), Math.max(0, start - 1));
+  return {
+    testSince: sorted[start] ?? null,
+    validationSince: validation ? sorted[start - validation] : null,
+  };
+}
+
 export const splitAiPocketResearchRowsByTimestamp = <
   T extends { timestamp?: number | null; exitTimestamp?: number | null },
 >(
@@ -201,92 +245,59 @@ export const splitAiPocketResearchRowsByTimestamp = <
   validationSplit: number,
   testSplit = 0,
   testSince?: number | null,
+  frozen?: PocketBoundaries,
 ) => {
-  if (testSince != null) {
-    const cutoff = parseAiPocketTestSince(testSince);
-    if (validationSplit !== 0) {
-      throw new Error('--testSince requires --validationSplit 0');
-    }
-    const trainRows: T[] = [];
-    const testRows: T[] = [];
-    const labelHorizonPurge: AiPocketLabelHorizonPurge = {
-      crossing: 0,
-      unknown: 0,
-    };
-    for (const row of rows) {
-      if (
-        typeof row.timestamp !== 'number' ||
-        !Number.isFinite(row.timestamp)
-      ) {
-        throw new Error('--testSince requires a finite timestamp on every row');
+  const bounds =
+    frozen ??
+    pocketBoundaries(
+      rows.map((r) => r.timestamp),
+      validationSplit,
+      testSplit,
+      testSince,
+    );
+  const trainRows: T[] = [],
+    validationRows: T[] = [],
+    testRows: T[] = [];
+  const labelHorizonPurge: AiPocketLabelHorizonPurge = {
+    crossing: 0,
+    unknown: 0,
+  };
+  for (const row of rows) {
+    const t = row.timestamp;
+    if (bounds.testSince != null || bounds.validationSince != null) {
+      if (typeof t !== 'number' || !Number.isFinite(t))
+        throw new Error('Holdout requires a finite timestamp on every row');
+      if (bounds.testSince != null) {
+        const purge = classifyAiPocketLabelHorizon(
+          t,
+          row.exitTimestamp,
+          bounds.testSince,
+        );
+        if (purge) {
+          labelHorizonPurge[purge]++;
+          continue;
+        }
+        if (t >= bounds.testSince) {
+          testRows.push(row);
+          continue;
+        }
       }
-      const purge = classifyAiPocketLabelHorizon(
-        row.timestamp,
-        row.exitTimestamp,
-        cutoff,
-      );
-      if (purge) {
-        labelHorizonPurge[purge] += 1;
+      if (bounds.validationSince != null && t >= bounds.validationSince) {
+        validationRows.push(row);
         continue;
       }
-      (row.timestamp < cutoff ? trainRows : testRows).push(row);
     }
-    if (!trainRows.length || !testRows.length) {
-      throw new Error(
-        '--testSince requires non-empty development and test partitions',
-      );
-    }
-    return {
-      trainRows,
-      validationRows: [] as T[],
-      testRows,
-      labelHorizonPurge,
-    };
+    trainRows.push(row);
   }
-  const timestamps = [
-    ...new Set(
-      rows
-        .map((row) => row.timestamp)
-        .filter((timestamp): timestamp is number => Number.isFinite(timestamp)),
-    ),
-  ].sort((left, right) => left - right);
-  if (timestamps.length < 2) {
-    return { trainRows: rows, validationRows: [] as T[], testRows: [] as T[] };
-  }
-
-  const getSplitCount = (ratio: number) =>
-    ratio > 0 ? Math.max(1, Math.floor(timestamps.length * ratio)) : 0;
-  let testEvents = getSplitCount(testSplit);
-  let validationEvents = getSplitCount(validationSplit);
-  const maximumHeldOut = timestamps.length - 1;
-  if (testEvents + validationEvents > maximumHeldOut) {
-    validationEvents = Math.max(
-      0,
-      validationEvents - (testEvents + validationEvents - maximumHeldOut),
+  if (bounds.testSince != null && (!trainRows.length || !testRows.length))
+    throw new Error(
+      'Holdout requires non-empty development and test partitions',
     );
-  }
-  if (testEvents + validationEvents > maximumHeldOut) {
-    testEvents = Math.max(0, maximumHeldOut - validationEvents);
-  }
-
-  const testStart = timestamps.length - testEvents;
-  const validationStart = testStart - validationEvents;
-  const validationTimestamps = new Set(
-    timestamps.slice(validationStart, testStart),
-  );
-  const testTimestamps = new Set(timestamps.slice(testStart));
-  const isIn = (timestampsSet: Set<number>, timestamp?: number | null) =>
-    typeof timestamp === 'number' && timestampsSet.has(timestamp);
   return {
-    trainRows: rows.filter(
-      (row) =>
-        !isIn(validationTimestamps, row.timestamp) &&
-        !isIn(testTimestamps, row.timestamp),
-    ),
-    validationRows: rows.filter((row) =>
-      isIn(validationTimestamps, row.timestamp),
-    ),
-    testRows: rows.filter((row) => isIn(testTimestamps, row.timestamp)),
+    trainRows,
+    validationRows,
+    testRows,
+    ...(bounds.testSince == null ? {} : { labelHorizonPurge }),
   };
 };
 
@@ -297,12 +308,26 @@ export const splitAiPocketCoverageRowsByTimestamp = <
   family: AiPocketCoverageFamily,
   validationSplit: number,
   testSplit = 0,
-) =>
-  splitAiPocketResearchRowsByTimestamp(
-    rows.filter((row) => row.featureCoverage?.[family] === true),
+) => {
+  const covered = (row: T) => row.featureCoverage?.[family] === true;
+  if (testSplit <= 0)
+    return splitAiPocketResearchRowsByTimestamp(
+      rows.filter(covered),
+      validationSplit,
+    );
+  // A sparse provider can have zero development events. Never move the outer test to fill that gap.
+  const global = splitAiPocketResearchRowsByTimestamp(
+    rows,
     validationSplit,
     testSplit,
   );
+  return {
+    ...global,
+    trainRows: global.trainRows.filter(covered),
+    validationRows: global.validationRows.filter(covered),
+    testRows: global.testRows.filter(covered),
+  };
+};
 
 export const sealAiPocketTestPartition = <
   T extends { timestamp?: number | null },

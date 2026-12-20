@@ -16,6 +16,7 @@ import {
   sealAiPocketTestPartition,
   splitAiPocketResearchRowsByTimestamp,
   type AiPocketLabelHorizonPurge,
+  type PocketBoundaries,
 } from '../aiPocketSearchCli';
 import type { AiPocketSearchCommandOptions } from './commandOptions';
 import { assessDevelopmentStability } from './stability';
@@ -66,11 +67,13 @@ export const runAiPocketSearchResearch = ({
   rows,
   options,
   onProgress,
+  datasetBoundaries,
   datasetLabelHorizonPurge,
 }: {
   rows: AiPocketSearchRow[];
   options: AiPocketSearchCommandOptions;
   onProgress?: (event: AiPocketSearchResearchProgress) => void;
+  datasetBoundaries?: PocketBoundaries;
   datasetLabelHorizonPurge?: AiPocketLabelHorizonPurge;
 }): AiPocketSearchResearchResult => {
   const {
@@ -103,33 +106,22 @@ export const runAiPocketSearchResearch = ({
     dedupeEquivalentSelections,
     coverageMode,
   } = options;
-  const directionRows = direction
-    ? rows.filter((row) => row.direction === direction)
-    : rows;
-  const calendarSplit =
-    testSince != null
-      ? splitAiPocketResearchRowsByTimestamp(
-          rows,
-          validationSplit,
-          testSplit,
-          testSince,
-        )
-      : null;
+  const calendarSplit = splitAiPocketResearchRowsByTimestamp(
+    rows,
+    validationSplit,
+    testSplit,
+    testSince,
+    datasetBoundaries,
+  );
   const inDirection = (row: AiPocketSearchRow) =>
     !direction || row.direction === direction;
-  const fullSplit = calendarSplit
-    ? {
-        trainRows: calendarSplit.trainRows.filter(inDirection),
-        validationRows: calendarSplit.validationRows.filter(inDirection),
-        testRows: calendarSplit.testRows.filter(inDirection),
-      }
-    : splitAiPocketResearchRowsByTimestamp(
-        directionRows,
-        validationSplit,
-        testSplit,
-      );
+  const fullSplit = {
+    trainRows: calendarSplit.trainRows.filter(inDirection),
+    validationRows: calendarSplit.validationRows.filter(inDirection),
+    testRows: calendarSplit.testRows.filter(inDirection),
+  };
   if (
-    testSince != null &&
+    (testSince != null || testSplit > 0) &&
     (!fullSplit.trainRows.length || !fullSplit.testRows.length)
   ) {
     throw new Error(
@@ -316,7 +308,7 @@ export const runAiPocketSearchResearch = ({
   }
 
   return {
-    ...(calendarSplit
+    ...(calendarSplit.labelHorizonPurge
       ? {
           labelHorizonPurge: {
             crossing:

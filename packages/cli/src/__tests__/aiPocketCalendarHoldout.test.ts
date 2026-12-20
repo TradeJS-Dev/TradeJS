@@ -1,5 +1,6 @@
 import {
   parseAiPocketTestSince,
+  splitAiPocketCoverageRowsByTimestamp,
   splitAiPocketResearchRowsByTimestamp,
 } from '../lib/aiPocketSearchCli';
 import { resolveAiPocketSearchCommandOptions } from '../lib/aiPocketSearch/commandOptions';
@@ -237,7 +238,7 @@ it.each([undefined, null, '36', 'NaN', NaN])(
         }),
       ).rejects.toThrow('finite numeric timestamp on every export row');
       expect(progress).not.toHaveBeenCalled();
-      // The legacy ingestion path still date-skips these malformed rows.
+      // Only a run with no holdout may skip malformed dates.
       const legacy = await evaluateAiPocketSearchDataset({
         prepared: {
           filePaths: [filePath],
@@ -246,7 +247,10 @@ it.each([undefined, null, '36', 'NaN', NaN])(
           sinceTimestamp: 100,
           resolvedStrategyName: 'LiquidityZones',
         },
-        options: options({ testSince: null }),
+        options: options({ testSince: null, sealTest: false }, [
+          '--testSplit',
+          '0',
+        ]),
       });
       expect(legacy).toMatchObject({ dateSkipped: 1, failed: 0, rows: [] });
     } finally {
@@ -306,12 +310,47 @@ it('purges crossing and unknown development labels before every discovery calcul
       36,
     ),
   ).toThrow('non-empty development');
-  const legacy = splitAiPocketResearchRowsByTimestamp(
+  const ratio = splitAiPocketResearchRowsByTimestamp(
     [...base, ...contaminated],
     0,
     0.4,
   );
-  expect(legacy.trainRows).toEqual(expect.arrayContaining(contaminated));
+  expect(ratio).toEqual(
+    splitAiPocketResearchRowsByTimestamp(
+      [...base, ...contaminated],
+      0,
+      0.4,
+      36,
+    ),
+  );
+  expect(ratio.labelHorizonPurge).toEqual({ crossing: 1, unknown: 2 });
+});
+
+it('freezes the ratio before direction selection and never moves it after purging labels', () => {
+  const sample = rows().map((row) => ({
+    ...row,
+    direction: row.timestamp! < 30 ? 'SHORT' : 'LONG',
+  }));
+  sample[33].exitTimestamp = 37;
+  sample[34].exitTimestamp = 36;
+  sample[35].exitTimestamp = undefined;
+  const result = runAiPocketSearchResearch({
+    rows: sample,
+    options: options({ direction: 'LONG', testSince: null }),
+  });
+  expect(result.trainRows.map((row) => row.timestamp)).toEqual([30, 31, 32]);
+  expect(result.sealedTest.startTimestamp).toBe(36);
+  expect(result.labelHorizonPurge).toEqual({ crossing: 2, unknown: 1 });
+  expect(() =>
+    splitAiPocketResearchRowsByTimestamp([sample[0]], 0, 0.4),
+  ).toThrow('non-empty');
+  expect(() =>
+    splitAiPocketResearchRowsByTimestamp(
+      [...sample, { timestamp: null }],
+      0,
+      0.4,
+    ),
+  ).toThrow('finite');
 });
 
 it('filesystem ingestion purges horizons and retains sealed support without evaluating outcomes', async () => {
@@ -322,7 +361,7 @@ it('filesystem ingestion purges horizons and retains sealed support without eval
       { timestamp: 5, tradeResult: { exitTimestamp: 36 } },
       { timestamp: 6 },
       { timestamp: 7, tradeResult: { exitTimestamp: '20' } },
-      { timestamp: 40 },
+      { timestamp: 36 },
     ].map((row, index) => ({
       ...row,
       signalId: `h${index}`,
@@ -351,7 +390,7 @@ it('filesystem ingestion purges horizons and retains sealed support without eval
     expect(result.labelHorizonPurge).toEqual({ crossing: 1, unknown: 2 });
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toMatchObject({
-      timestamp: 40,
+      timestamp: 36,
       profit: 0,
       features: {},
     });
@@ -359,6 +398,24 @@ it('filesystem ingestion purges horizons and retains sealed support without eval
     expect(progress).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain('987654321');
     expect(JSON.stringify(result)).not.toContain('futureSentinel');
+    const ratio = await evaluateAiPocketSearchDataset({
+      prepared: {
+        filePaths: [filePath],
+        totalRows: 4,
+        selectedRows: 4,
+        sinceTimestamp: null,
+        resolvedStrategyName: 'LiquidityZones',
+      },
+      options: options({ testSince: null }),
+    });
+    expect(ratio.labelHorizonPurge).toEqual({ crossing: 1, unknown: 2 });
+    expect(ratio.boundaries.testSince).toBe(36);
+    expect(ratio.failed).toBe(0);
+    expect(ratio.rows.at(-1)).toMatchObject({
+      timestamp: 36,
+      profit: 0,
+      features: {},
+    });
   } finally {
     await fs.rm(directory, { recursive: true });
   }
@@ -366,3 +423,15 @@ it('filesystem ingestion purges horizons and retains sealed support without eval
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+
+it('does not create development examples from a provider that first appeared in the test', () => {
+  const split = splitAiPocketCoverageRowsByTimestamp(
+    rows(),
+    'coinalyze',
+    0,
+    0.4,
+  );
+  expect(split.trainRows).toHaveLength(0);
+  expect(split.testRows).toHaveLength(24);
+  expect(split.testRows[0].timestamp).toBe(36);
+});

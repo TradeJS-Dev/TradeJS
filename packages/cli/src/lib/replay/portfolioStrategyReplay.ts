@@ -56,7 +56,14 @@ type ChildRuntime = {
   minimumRR: Readonly<Record<Direction, number>>;
   requestedRisk: number;
   capture?: (entry: Offer) => Promise<boolean>;
-  position?: { signalId: string; delayed: boolean; risk: number };
+  position?: {
+    signalId: string;
+    delayed: boolean;
+    risk: number;
+    enteredAt: number;
+    originalStop?: number;
+    planned?: number;
+  };
   executionOffer?: Offer;
   uncertainSubmission?: { error: unknown };
 };
@@ -73,6 +80,20 @@ export interface PortfolioReplayResearchOptions extends ReplayAccountConfig {
   ) => void | Promise<void>;
 }
 
+/** Market screen using native simulation even when a historical runtime lacks account telemetry. */
+export interface MarketReplayOptions
+  extends Pick<
+    PortfolioReplayResearchOptions,
+    'instruments' | 'selectEntries' | 'onCapture'
+  > {
+  funding: 'disabled' | 'historical';
+  /** Independent strategies can reuse a native signal ID on different symbols. */
+  scopeIdsBySymbol?: boolean;
+  historyFactory?: (
+    folder: string,
+  ) => ReturnType<typeof createDiskBacktestHistory>;
+  maxHoldBars?: number;
+}
 export interface PortfolioReplayWindow {
   symbols: readonly string[];
   activeFrom: Readonly<Record<string, number>>;
@@ -111,6 +132,7 @@ export async function replayPortfolioStrategy({
   window,
   progress,
   research,
+  marketStudy,
 }: {
   entry: PortfolioStrategyEntry;
   config: StrategyConfig;
@@ -120,7 +142,18 @@ export async function replayPortfolioStrategy({
   window: PortfolioReplayWindow;
   progress?: (event: { time: number; offered: number; filled: number }) => void;
   research?: PortfolioReplayResearchOptions;
+  marketStudy?: MarketReplayOptions;
 }) {
+  assert.ok(!(marketStudy && research), 'Choose exactly one replay mode');
+  if (marketStudy?.maxHoldBars !== undefined)
+    assert.ok(
+      Number.isSafeInteger(marketStudy.maxHoldBars) &&
+        marketStudy.maxHoldBars > 0,
+    );
+  const study = marketStudy ?? research;
+  // Scope only the research join keys. The connector keeps its native IDs.
+  const studyId = (symbol: string, id: string) =>
+    marketStudy?.scopeIdsBySymbol ? JSON.stringify([symbol, id]) : id;
   if (research) {
     assert.ok(
       Number.isFinite(research.startingCapitalUsdt) &&
@@ -149,7 +182,9 @@ export async function replayPortfolioStrategy({
           symbols.includes('ETHUSDT'),
       );
       const tape = openPortfolioSnapshot(snapshotDirectory, symbols);
-      const history = createDiskBacktestHistory(snapshotDirectory);
+      const history = (
+        marketStudy?.historyFactory ?? createDiskBacktestHistory
+      )(snapshotDirectory);
       const replayKey = `portfolio-replay:${entry.manifest.name}:${start}:${end}`;
       const { feeRate, slippageBps, maxPositions } = entry.execution;
       const account = research
@@ -203,7 +238,9 @@ export async function replayPortfolioStrategy({
         const funding = new Map(
           symbols.map((symbol) => [
             symbol,
-            tape.funding(symbol, Math.max(start, activeFrom[symbol]), end),
+            marketStudy?.funding === 'disabled'
+              ? []
+              : tape.funding(symbol, Math.max(start, activeFrom[symbol]), end),
           ]),
         );
         const starting = new Map<number, ChildRuntime[]>();
@@ -254,7 +291,7 @@ export async function replayPortfolioStrategy({
               );
             const rates = funding.get(symbol)!;
             const test = createTestConnector(offlineConnector, {
-              instrument: research?.instruments?.[symbol],
+              instrument: study?.instruments?.[symbol],
               aiEnabled: true,
               fastMode: true,
               fundingRates: rates,
@@ -272,8 +309,11 @@ export async function replayPortfolioStrategy({
                   source: 'config',
                 },
                 funding: {
-                  enabled: true,
-                  source: 'historical',
+                  enabled: marketStudy?.funding !== 'disabled',
+                  source:
+                    marketStudy?.funding === 'disabled'
+                      ? 'disabled'
+                      : 'historical',
                   points: rates.length,
                 },
                 leverage: {
@@ -313,7 +353,7 @@ export async function replayPortfolioStrategy({
                 ethData: warm('ETHUSDT'),
                 connector: test,
                 async selectReplayEntry(captured) {
-                  await research?.onCapture?.(captured, {
+                  await study?.onCapture?.(captured, {
                     knownAt: runtime.executionTime + step,
                   });
                   const candidate = toPortfolioCandidate(
@@ -321,18 +361,24 @@ export async function replayPortfolioStrategy({
                     name,
                     symbol,
                   );
-                  return runtime.capture!({ candidate, captured, runtime });
+                  return runtime.capture!({
+                    candidate: marketStudy?.scopeIdsBySymbol
+                      ? { ...candidate, id: studyId(symbol, candidate.id) }
+                      : candidate,
+                    captured,
+                    runtime,
+                  });
                 },
               }),
             };
-            if (ratio > 1 || research) {
+            if (ratio > 1 || study) {
               const { placeOrder, closePosition } = test;
               test.placeOrder = (order) =>
                 placeOrder({
                   ...order,
                   timestamp: Math.max(
                     order.timestamp,
-                    runtime.executionTime + (research ? step : 0),
+                    runtime.executionTime + (study ? step : 0),
                   ),
                 });
               test.closePosition = (order) =>
@@ -340,7 +386,7 @@ export async function replayPortfolioStrategy({
                   ...order,
                   timestamp: Math.max(
                     order.timestamp,
-                    runtime.executionTime + (research ? step : 0),
+                    runtime.executionTime + (study ? step : 0),
                   ),
                 });
             }
@@ -415,6 +461,7 @@ export async function replayPortfolioStrategy({
           decisionKey?: string;
           originalStop?: number;
           initialStopRisk?: number;
+          plannedRisk?: number;
           nativeTradeResult?: TestTradeResult;
           forcedClose?: boolean;
           outcomeKnownAt?: number;
@@ -463,6 +510,19 @@ export async function replayPortfolioStrategy({
             account?.release(position.signalId);
             syncCash(runtime);
             trades.push({
+              ...(marketStudy
+                ? {
+                    signalId: studyId(runtime.symbol, position.signalId),
+                    originalStop: position.originalStop,
+                    plannedRisk: position.planned,
+                    forcedClose,
+                    outcomeKnownAt: Math.min(
+                      end,
+                      result.exitTimestamp +
+                        (result.exitReason === 'exit' ? 0 : step),
+                    ),
+                  }
+                : {}),
               strategy: runtime.name,
               symbol: runtime.symbol,
               direction: result.direction,
@@ -492,7 +552,19 @@ export async function replayPortfolioStrategy({
             !occupied.has(runtime.symbol) && occupied.size < maxPositions,
           );
           occupied.add(runtime.symbol);
-          runtime.position = { signalId: signal.signalId, risk, delayed };
+          runtime.position = {
+            signalId: signal.signalId,
+            risk:
+              marketStudy && !delayed
+                ? signal.riskDecision?.maxLossValue ?? risk
+                : risk,
+            delayed,
+            enteredAt: runtime.executionTime + step,
+            originalStop: signal.prices?.stopLossPrice ?? undefined,
+            planned: delayed
+              ? undefined
+              : signal.riskDecision?.plannedLossValue ?? undefined,
+          };
           filled++;
           if (delayed) delayedFilled++;
         };
@@ -558,12 +630,29 @@ export async function replayPortfolioStrategy({
                 stopLossPrice: candidate.stop,
               }),
             );
+            if (marketStudy) runtime.executionTime = time - step;
             claim(runtime, signal, sized.risk, true);
           }
           for (const runtime of live) {
             if (!runtime.position) continue;
             await runtime.test.checkExits(marketBar(runtime.symbol, index)!);
             await collect(runtime);
+            if (
+              marketStudy?.maxHoldBars &&
+              runtime.position &&
+              time + step >=
+                runtime.position.enteredAt + marketStudy.maxHoldBars * step
+            ) {
+              const position = await runtime.test.getPosition(runtime.symbol);
+              assert.ok(position);
+              await runtime.test.closePosition({
+                ...position,
+                timestamp: time + step,
+                price: marketBar(runtime.symbol, index)!.close,
+              });
+              await collect(runtime);
+              assert.ok(!runtime.position, 'Timed exit was not filled');
+            }
             if (research && runtime.position) {
               const candle = marketBar(runtime.symbol, index)!;
               assert.ok(
@@ -619,8 +708,8 @@ export async function replayPortfolioStrategy({
                         : undefined,
                   },
                 };
-                const selection = research?.selectEntries
-                  ? await research.selectEntries(
+                const selection = study?.selectEntries
+                  ? await study.selectEntries(
                       batch,
                       offers.map(({ entry: offer }) => offer.captured),
                     )
@@ -726,7 +815,7 @@ export async function replayPortfolioStrategy({
           const candle = marketBar(runtime.symbol, last - 1)!;
           await runtime.test.closePosition({
             ...position,
-            timestamp: research ? end : candle.timestamp,
+            timestamp: study ? end : candle.timestamp,
             price: candle.close,
           });
           await collect(runtime, true);
