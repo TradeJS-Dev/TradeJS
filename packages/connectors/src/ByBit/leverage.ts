@@ -1,5 +1,6 @@
 import type { PositionV5, RestClientV5 } from 'bybit-api';
-import type { Direction, OrderLeverage } from '@tradejs/types';
+import { delay } from '@tradejs/core/async';
+import type { Direction, OrderLeverage, Signal } from '@tradejs/types';
 import { getSymbolMeta } from './utils';
 
 type Client = Pick<
@@ -8,6 +9,7 @@ type Client = Pick<
 >;
 
 const CATEGORY = 'linear' as const;
+const CONFIRM_DELAYS_MS = [0, 150, 350] as const;
 const REFRESH_CODES = new Set([110013, 110085, 110086, 110089, 110090]);
 const orderQueues = new Map<string, Promise<void>>();
 
@@ -31,16 +33,15 @@ export const withBybitOrderLock = async <T>(
   }
 };
 
-const positive = (value: unknown, label: string): number => {
+const parsePositive = (value: unknown): number | null => {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
   const parsed = Number(value);
-  if (
-    !['string', 'number'].includes(typeof value) ||
-    value === '' ||
-    !Number.isFinite(parsed) ||
-    parsed <= 0
-  ) {
-    throw new Error(`BYBIT_INVALID_${label}`);
-  }
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+};
+
+const positive = (value: unknown, label: string): number => {
+  const parsed = parsePositive(value);
+  if (parsed === null) throw new Error(`BYBIT_INVALID_${label}`);
   return parsed;
 };
 
@@ -51,6 +52,7 @@ const nonNegative = (value: unknown, label: string): number => {
 
 const loadPositions = async (client: Client, symbol: string) => {
   const rows: PositionV5[] = [];
+  const pageSizes: number[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
   do {
@@ -65,6 +67,7 @@ const loadPositions = async (client: Client, symbol: string) => {
       );
     if (!Array.isArray(response.result?.list))
       throw new Error('BYBIT_LEVERAGE_POSITION_INVALID_RESPONSE');
+    pageSizes.push(response.result.list.length);
     for (const row of response.result.list) {
       if (!row?.symbol)
         throw new Error('BYBIT_LEVERAGE_POSITION_INVALID_RESPONSE');
@@ -82,7 +85,7 @@ const loadPositions = async (client: Client, symbol: string) => {
     }
   } while (cursor);
   if (!rows.length) throw new Error('BYBIT_LEVERAGE_POSITION_UNAVAILABLE');
-  return rows;
+  return { rows, pageSizes };
 };
 
 const loadRiskMaximum = async (
@@ -179,6 +182,32 @@ const normalizeLeverage = (
   return result;
 };
 
+type LeverageCheck = NonNullable<Signal['orderLeverageCheck']>;
+
+// Allow for a stale snapshot after setLeverage. Only retry complete, valid reads.
+const confirmLeverage = async (
+  client: Client,
+  symbol: string,
+  target: number,
+  onMismatch: (readings: LeverageCheck['readings']) => void,
+) => {
+  const readings: LeverageCheck['readings'] = [];
+  try {
+    for (const waitMs of CONFIRM_DELAYS_MS) {
+      if (waitMs) await delay(waitMs);
+      const { rows, pageSizes } = await loadPositions(client, symbol);
+      const leverage = rows.map((row) => parsePositive(row.leverage));
+      const confirmed = leverage.every((value) => value === target);
+      if (!confirmed || readings.length) readings.push({ pageSizes, leverage });
+      if (confirmed) return;
+      if (leverage.includes(null)) break;
+    }
+    throw new Error('BYBIT_LEVERAGE_NOT_CONFIRMED');
+  } finally {
+    if (readings.length) onMismatch(readings);
+  }
+};
+
 /** Never changes quantity or margin mode. Unknown exchange state blocks entry. */
 export const prepareBybitLeverage = async ({
   client,
@@ -188,6 +217,7 @@ export const prepareBybitLeverage = async ({
   direction,
   qty,
   price,
+  onCheck,
 }: {
   client: Client;
   marketClient: RestClientV5;
@@ -196,6 +226,7 @@ export const prepareBybitLeverage = async ({
   direction: Direction;
   qty: number;
   price: number;
+  onCheck?: (check: LeverageCheck) => void;
 }): Promise<OrderLeverage> => {
   positive(requested, 'REQUESTED_LEVERAGE');
   positive(qty, 'ORDER_QTY');
@@ -206,7 +237,7 @@ export const prepareBybitLeverage = async ({
     const max = positive(meta.maxLeverage, 'MAX_LEVERAGE');
     const step = positive(meta.leverageStep, 'LEVERAGE_STEP');
     if (max < min) throw new Error('BYBIT_INVALID_LEVERAGE_RANGE');
-    const positions = await loadPositions(client, symbol);
+    const { rows: positions } = await loadPositions(client, symbol);
     const exposure = {
       Buy: direction === 'LONG' ? qty * price : 0,
       Sell: direction === 'SHORT' ? qty * price : 0,
@@ -254,9 +285,15 @@ export const prepareBybitLeverage = async ({
         `BYBIT_SET_LEVERAGE_${response.retCode ?? 'INVALID_RESPONSE'}`,
       );
     }
-    const confirmed = await loadPositions(client, symbol);
-    if (confirmed.some((row) => Number(row.leverage) !== effective))
-      throw new Error('BYBIT_LEVERAGE_NOT_CONFIRMED');
+    await confirmLeverage(client, symbol, effective, (readings) => {
+      onCheck?.({
+        requested,
+        target: effective,
+        setRetCode: response.retCode,
+        before: positions.map((row) => Number(row.leverage)),
+        readings,
+      });
+    });
     return {
       requested,
       effective,

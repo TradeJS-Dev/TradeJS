@@ -1,6 +1,9 @@
 /** @jest-environment node */
 import { RestClientV5 } from 'bybit-api';
+import { delay } from '@tradejs/core/async';
 import { prepareBybitLeverage, withBybitOrderLock } from '../leverage';
+
+jest.mock('@tradejs/core/async', () => ({ delay: jest.fn() }));
 
 const fixture = () => {
   let leverage = '10';
@@ -61,6 +64,7 @@ const fixture = () => {
     new RestClientV5({ syncTimeBeforePrivateRequests: false }),
     api,
   );
+  const onCheck = jest.fn();
   const prepare = (requested = 20, qty = 1) =>
     prepareBybitLeverage({
       client,
@@ -70,11 +74,16 @@ const fixture = () => {
       direction: 'LONG',
       qty,
       price: 100,
+      onCheck,
     });
-  return { api, prepare, filter, position, tiers };
+  return { api, prepare, filter, position, tiers, onCheck };
 };
 
 describe('Bybit leverage preparation', () => {
+  beforeEach(() => {
+    jest.mocked(delay).mockClear();
+  });
+
   it.each([
     ['100', 20, null],
     ['10', 10, 'instrument_limit'],
@@ -204,6 +213,86 @@ describe('Bybit leverage preparation', () => {
     api.setLeverage.mockResolvedValue({ retCode: 110043 });
     await expect(prepare(10)).resolves.toMatchObject({ effective: 10 });
     await expect(prepare(20)).rejects.toThrow('BYBIT_LEVERAGE_NOT_CONFIRMED');
+  });
+
+  it('does not retry or accept an invalid leverage reading', async () => {
+    const { prepare, api, position, onCheck } = fixture();
+    api.setLeverage.mockImplementationOnce(async () => {
+      api.getPositionInfo.mockResolvedValueOnce({
+        retCode: 0,
+        result: { list: [{ ...position, leverage: '' }], nextPageCursor: '' },
+      });
+      return { retCode: 0 };
+    });
+    await expect(prepare()).rejects.toThrow('BYBIT_LEVERAGE_NOT_CONFIRMED');
+    expect(delay).not.toHaveBeenCalled();
+    expect(api.getPositionInfo).toHaveBeenCalledTimes(2);
+    expect(api.setLeverage).toHaveBeenCalledTimes(1);
+    expect(onCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readings: [{ pageSizes: [1], leverage: [null] }],
+      }),
+    );
+  });
+
+  it('restarts each read at page one and rejects a conflicting later page', async () => {
+    const { prepare, api, position, onCheck } = fixture();
+    const first = {
+      retCode: 0,
+      result: {
+        list: [{ ...position, leverage: '20' }],
+        nextPageCursor: 'next',
+      },
+    };
+    const second = {
+      retCode: 0,
+      result: { list: [{ ...position, leverage: '10' }], nextPageCursor: '' },
+    };
+    api.setLeverage.mockImplementationOnce(async () => {
+      for (let i = 0; i < 3; i += 1) {
+        api.getPositionInfo
+          .mockResolvedValueOnce(first)
+          .mockResolvedValueOnce(second);
+      }
+      return { retCode: 0 };
+    });
+    await expect(prepare()).rejects.toThrow('BYBIT_LEVERAGE_NOT_CONFIRMED');
+    expect(api.setLeverage).toHaveBeenCalledTimes(1);
+    expect(api.getPositionInfo).toHaveBeenCalledTimes(7);
+    const query = { category: 'linear', symbol: position.symbol };
+    expect(api.getPositionInfo).toHaveBeenNthCalledWith(6, query);
+    expect(api.getPositionInfo).toHaveBeenNthCalledWith(7, {
+      ...query,
+      cursor: 'next',
+    });
+    expect(onCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        readings: Array(3).fill({ pageSizes: [1, 1], leverage: [20, 10] }),
+      }),
+    );
+  });
+
+  it('stops on an exchange error during confirmation without another write or read', async () => {
+    const { prepare, api, position } = fixture();
+    api.setLeverage.mockImplementationOnce(async () => {
+      api.getPositionInfo
+        .mockResolvedValueOnce({
+          retCode: 0,
+          result: {
+            list: [{ ...position, leverage: '10' }],
+            nextPageCursor: '',
+          },
+        })
+        .mockResolvedValueOnce({
+          retCode: 33004,
+          result: { list: [], nextPageCursor: '' },
+        });
+      return { retCode: 0 };
+    });
+    await expect(prepare()).rejects.toThrow('BYBIT_LEVERAGE_POSITION_33004');
+    expect(delay).toHaveBeenCalledTimes(1);
+    expect(api.getPositionInfo).toHaveBeenCalledTimes(3);
+    expect(api.setLeverage).toHaveBeenCalledTimes(1);
   });
 
   it('refreshes instrument metadata and risk limits once after a known restriction', async () => {

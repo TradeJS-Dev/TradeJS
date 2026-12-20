@@ -67,7 +67,7 @@ const runtime: ConnectorRuntime = {
 const ByBitConnectorCreator: ConnectorCreator = (config) =>
   createByBitConnector(config, runtime);
 
-const createLeverageApi = (symbol = 'BTCUSDT') => {
+const createLeverageApi = (symbol = 'BTCUSDT', ...readings: string[]) => {
   let leverage = '10';
   return {
     getPositionInfo: jest.fn(async () => ({
@@ -80,7 +80,7 @@ const createLeverageApi = (symbol = 'BTCUSDT') => {
             size: '0',
             positionValue: '0',
             riskId: 1,
-            leverage,
+            leverage: readings.shift() ?? leverage,
           },
         ],
       },
@@ -1432,6 +1432,73 @@ describe('ByBitConnectorCreator', () => {
     });
   });
 
+  it.each([
+    { retCode: 0, staleReads: 1 },
+    { retCode: 110043, staleReads: 2 },
+  ])(
+    'waits for the capped leverage before submitting once (response $retCode)',
+    async ({ retCode, staleReads }) => {
+      const api = createLeverageApi(
+        'BTCUSDT',
+        '10',
+        ...Array(staleReads).fill('10'),
+        '12.50',
+      );
+      api.setLeverage.mockResolvedValueOnce({ retCode });
+      const submitOrder = jest.fn(async () => ({ retCode: 0 }));
+      mockedGetClient.mockResolvedValue(
+        Object.assign(new RestClientV5(), api, { submitOrder }),
+      );
+      mockedGetSymbolMeta.mockResolvedValue({
+        maxMarketOrderQty: 1000000,
+        minLeverage: 1,
+        maxLeverage: 12.5,
+        leverageStep: 0.01,
+        tickSize: 0.1,
+        qtyStep: 0.001,
+        minOrderQty: 0.001,
+        pricePrecision: 1,
+        qtyPrecision: 3,
+      });
+      const connector = await ByBitConnectorCreator({ userName: 'alice' });
+      const signal = {} as Signal;
+      const beforeSubmit = jest.fn(async () => {
+        expect(api.getPositionInfo).toHaveBeenCalledTimes(2 + staleReads);
+        expect(signal.orderLeverage).toMatchObject({
+          requested: 20,
+          effective: 12.5,
+          reductionReason: 'instrument_limit',
+        });
+      });
+      await expect(
+        connector.placeOrder({
+          symbol: 'BTCUSDT',
+          price: 100,
+          qty: 1,
+          direction: 'LONG',
+          leverage: 20,
+          timestamp: 1,
+          signal,
+          beforeSubmit,
+        }),
+      ).resolves.toBe(true);
+      expect(mockedDelay).toHaveBeenCalledTimes(staleReads);
+      expect(api.setLeverage).toHaveBeenCalledTimes(1);
+      expect(beforeSubmit).toHaveBeenCalledTimes(1);
+      expect(submitOrder).toHaveBeenCalledTimes(1);
+      expect(signal.orderLeverageCheck).toEqual({
+        requested: 20,
+        target: 12.5,
+        setRetCode: retCode,
+        before: [10],
+        readings: [
+          ...Array(staleReads).fill({ pageSizes: [1], leverage: [10] }),
+          { pageSizes: [1], leverage: [12.5] },
+        ],
+      });
+    },
+  );
+
   it.each([0, 110043, 110036, 110086])(
     'only submits an entry with confirmed leverage (response %s)',
     async (code) => {
@@ -1470,6 +1537,21 @@ describe('ByBitConnectorCreator', () => {
         signal,
       });
       expect(success).toBe(code === 0);
+      if (code === 110043) {
+        expect(client.setLeverage).toHaveBeenCalledTimes(1);
+        expect(mockedDelay.mock.calls).toEqual([[150], [350]]);
+        expect(signal.orderFailureReason).toBe('BYBIT_LEVERAGE_NOT_CONFIRMED');
+        expect(signal.orderLeverageCheck).toEqual({
+          requested: 20,
+          target: 20,
+          setRetCode: 110043,
+          before: [10],
+          readings: Array(3).fill({ pageSizes: [1], leverage: [10] }),
+        });
+      } else {
+        expect(mockedDelay).not.toHaveBeenCalled();
+        expect(signal.orderLeverageCheck).toBeUndefined();
+      }
       if (code === 0) {
         expect(client.submitOrder).toHaveBeenCalledWith(
           expect.objectContaining({ qty: '1.000' }),

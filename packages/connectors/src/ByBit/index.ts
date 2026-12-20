@@ -1726,7 +1726,10 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
           symbol,
         ]),
         async () => {
-          if (signal) signal.orderLeverage = undefined;
+          if (signal) {
+            signal.orderLeverage = undefined;
+            signal.orderLeverageCheck = undefined;
+          }
           invalidatePositionSnapshot(symbol);
           const client = await getPrivateClient();
           const marketDataClient = await getPublicClient();
@@ -1769,7 +1772,10 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
           let quantityCeiling = qty;
           let quantityRejection = '';
           for (let attempt = 0; attempt < 2; attempt += 1) {
-            if (signal) signal.orderLeverage = undefined;
+            if (signal) {
+              signal.orderLeverage = undefined;
+              signal.orderLeverageCheck = undefined;
+            }
             const meta = await getSymbolMeta(
               marketDataClient,
               symbol,
@@ -1875,6 +1881,9 @@ export const ByBitConnectorCreator: ConnectorCreator = async (
                 direction,
                 qty: orderQty,
                 price,
+                onCheck: (check) => {
+                  if (signal) signal.orderLeverageCheck = check;
+                },
               });
               if (signal) signal.orderLeverage = orderLeverage;
               logger.log(

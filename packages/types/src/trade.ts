@@ -924,6 +924,15 @@ export interface Signal {
   orderFailureReason?: string;
   orderFailureCode?: number;
   orderLeverage?: OrderLeverage;
+  /** Only present after a mismatch. Only orderLeverage certifies the result. */
+  orderLeverageCheck?: {
+    requested: number;
+    target: number;
+    setRetCode: number;
+    before: number[];
+    /** One full query per reading, with row counts per page. Null means invalid leverage. */
+    readings: { pageSizes: number[]; leverage: (number | null)[] }[];
+  };
   orderQty?: number;
   orderValue?: number;
   isConfigFromBacktest?: boolean;
