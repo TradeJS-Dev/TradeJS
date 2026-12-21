@@ -82,6 +82,9 @@ it('substitutes just the declared path segment and keeps query parameters separa
       plain: { url: 'https://example.invalid/items' },
       repeated: { url: 'https://example.invalid/{id}/{id}' },
       partial: { url: 'https://example.invalid/items/{id}.csv' },
+      mixed: { url: 'https://example.invalid/{id}/%7Bid%7D' },
+      disguised: { url: 'https://example.invalid/prefix-{id}/%7Bid%7D' },
+      removed: { url: 'https://example.invalid/{id}/../%7Bid}' },
     },
     2,
     new AbortController().signal,
@@ -106,7 +109,14 @@ it('substitutes just the declared path segment and keeps query parameters separa
   ]) {
     await expect(request('book', id)).rejects.toThrow('path identifier');
   }
-  for (const key of ['plain', 'repeated', 'partial'])
+  for (const key of [
+    'plain',
+    'repeated',
+    'partial',
+    'mixed',
+    'disguised',
+    'removed',
+  ])
     await expect(request(key, 'x')).rejects.toThrow('path identifier');
   await request('item', 'btc_42');
   await request('book', 'abc-2');

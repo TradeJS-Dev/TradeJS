@@ -145,6 +145,8 @@ function validResource(resource: unknown) {
       (resource.dateRangePath !== undefined ||
         resource.dailyFile !== undefined ||
         resource.url.split('{id}').length !== 2 ||
+        !resource.url.split('/').includes('{id}') ||
+        /%7[bd]|[\t\n\r]/i.test(resource.url) ||
         !url.pathname.split('/').includes(encodeURIComponent('{id}')))
     )
       return false;

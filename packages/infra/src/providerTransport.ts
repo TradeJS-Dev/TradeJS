@@ -78,6 +78,8 @@ export function createCollectorTransport(
           r.dateRangePath ||
           r.dailyFile ||
           r.url.split('{id}').length !== 2 ||
+          !r.url.split('/').includes('{id}') ||
+          /%7[bd]|[\t\n\r]/i.test(r.url) ||
           index < 0 ||
           parts.lastIndexOf(slot) !== index ||
           typeof pathId !== 'string' ||

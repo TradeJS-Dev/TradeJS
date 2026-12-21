@@ -512,7 +512,8 @@ it('keeps reconstructed periods out of active AI features even in diagnostic run
 it('allows a single identifier segment on a fixed resource without other path modes', async () => {
   const source = (await loadDataProviders(project())).get(
     input.dataset,
-  )!.dataset;
+  )?.dataset;
+  if (!source) throw Error('Missing test dataset');
   const check = (resource: unknown) =>
     validateDataProviderPlugin({
       dataProviderEntries: [
@@ -528,6 +529,9 @@ it('allows a single identifier segment on a fixed resource without other path mo
   for (const item of [
     { url: url + '/{id}' },
     { url: 'https://example.invalid/items/prefix-{id}' },
+    { url: 'https://example.invalid/{id}/%7Bid%7D' },
+    { url: 'https://example.invalid/prefix-{id}/%7Bid%7D' },
+    { url: 'https://example.invalid/{id}/../%7Bid}' },
     { url: 'https://{id}.example.invalid/book' },
     { url, dateRangePath: true },
     { url, dailyFile: true },
