@@ -87,6 +87,7 @@ export type DataRequest = DataRange & {
   signal: AbortSignal;
 };
 export type DataResource = {
+  /** One optional {id} segment in the path is filled by read({ pathId }). */
   url: string;
   /** Append two UTC dates to the fixed path. */
   dateRangePath?: true;
@@ -108,6 +109,8 @@ export interface ExecutionArchive extends ProviderFiles {
   ): Promise<readonly DataPartition[]>;
 }
 export interface CollectorIO {
+  /** Templates containing a single {id} segment are supported by this host. */
+  readonly supportsPathId?: true;
   archive?: ProviderFiles & {
     freeBytes: number;
     put(
@@ -118,6 +121,8 @@ export interface CollectorIO {
     /** Stop before starting a request or retry outside a collection window. */
     deadlineAt?: number;
     resource: string;
+    /** A single opaque path segment, required only for a declared {id} slot. */
+    pathId?: string;
     dateRange?: DataRange;
     file?: { day: number; symbol: string };
     query: Readonly<Record<string, string>>;

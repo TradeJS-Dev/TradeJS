@@ -72,6 +72,50 @@ it('fails before dispatch on missing credentials, cancellation and insecure URLs
   expect(global.fetch).toHaveBeenCalledTimes(1);
 });
 
+it('substitutes just the declared path segment and keeps query parameters separate', async () => {
+  const send = jest.fn().mockImplementation(async () => new Response('[]'));
+  global.fetch = send;
+  const { io } = createCollectorTransport(
+    {
+      item: { url: 'https://example.invalid/items/{id}' },
+      book: { url: 'https://example.invalid/items/{id}/book' },
+      plain: { url: 'https://example.invalid/items' },
+      repeated: { url: 'https://example.invalid/{id}/{id}' },
+      partial: { url: 'https://example.invalid/items/{id}.csv' },
+    },
+    2,
+    new AbortController().signal,
+  );
+  expect(io.supportsPathId).toBe(true);
+  const request = (resource: string, pathId?: string) =>
+    io
+      .read({ resource, pathId, query: { q: 'a/b' } })
+      [Symbol.asyncIterator]()
+      .next();
+  for (const id of [
+    undefined,
+    '',
+    '.',
+    '..',
+    'a/b',
+    '\\x',
+    '%2f',
+    'a?b',
+    'x#y',
+    'x'.repeat(201),
+  ]) {
+    await expect(request('book', id)).rejects.toThrow('path identifier');
+  }
+  for (const key of ['plain', 'repeated', 'partial'])
+    await expect(request(key, 'x')).rejects.toThrow('path identifier');
+  await request('item', 'btc_42');
+  await request('book', 'abc-2');
+  expect(send.mock.calls.map(([url]) => String(url))).toEqual([
+    'https://example.invalid/items/btc_42?q=a%2Fb',
+    'https://example.invalid/items/abc-2/book?q=a%2Fb',
+  ]);
+});
+
 it('appends inclusive UTC dates only to declared range resources', async () => {
   const send = jest.fn().mockResolvedValue(new Response('[]'));
   global.fetch = send;

@@ -141,6 +141,14 @@ function validResource(resource: unknown) {
   try {
     const url = new URL(resource.url);
     if (
+      resource.url.includes('{id}') &&
+      (resource.dateRangePath !== undefined ||
+        resource.dailyFile !== undefined ||
+        resource.url.split('{id}').length !== 2 ||
+        !url.pathname.split('/').includes(encodeURIComponent('{id}')))
+    )
+      return false;
+    if (
       url.protocol !== 'https:' ||
       url.search ||
       url.hash ||

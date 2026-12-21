@@ -55,7 +55,8 @@ export function createCollectorTransport(
     bytes = 0;
   const limits: Record<string, string> = {};
   const io: CollectorIO = {
-    async *read({ resource, query, dateRange, file, deadlineAt }) {
+    supportsPathId: true,
+    async *read({ resource, query, pathId, dateRange, file, deadlineAt }) {
       const r = Object.hasOwn(resources, resource)
         ? resources[resource]
         : undefined;
@@ -69,6 +70,23 @@ export function createCollectorTransport(
         url.hash
       )
         throw Error('Invalid provider endpoint');
+      if (r.url.includes('{id}') || pathId !== undefined) {
+        const parts = url.pathname.split('/');
+        const slot = encodeURIComponent('{id}');
+        const index = parts.indexOf(slot);
+        if (
+          r.dateRangePath ||
+          r.dailyFile ||
+          r.url.split('{id}').length !== 2 ||
+          index < 0 ||
+          parts.lastIndexOf(slot) !== index ||
+          typeof pathId !== 'string' ||
+          !/^[A-Za-z0-9_-]{1,200}$/.test(pathId)
+        )
+          throw Error('Invalid provider path identifier');
+        parts[index] = pathId;
+        url.pathname = parts.join('/');
+      }
       if (r.dailyFile || file !== undefined) {
         if (
           !r.dailyFile ||

@@ -509,6 +509,32 @@ it('keeps reconstructed periods out of active AI features even in diagnostic run
     'DATA_PROVIDER_UNAVAILABLE:demo.live',
   );
 });
+it('allows a single identifier segment on a fixed resource without other path modes', async () => {
+  const source = (await loadDataProviders(project())).get(
+    input.dataset,
+  )!.dataset;
+  const check = (resource: unknown) =>
+    validateDataProviderPlugin({
+      dataProviderEntries: [
+        {
+          id: 'demo',
+          apiVersion: 1,
+          datasets: [{ ...source, resources: { item: resource } }],
+        },
+      ],
+    });
+  const url = 'https://example.invalid/items/{id}/book';
+  check({ url });
+  for (const item of [
+    { url: url + '/{id}' },
+    { url: 'https://example.invalid/items/prefix-{id}' },
+    { url: 'https://{id}.example.invalid/book' },
+    { url, dateRangePath: true },
+    { url, dailyFile: true },
+  ])
+    expect(() => check(item)).toThrow('dataset');
+});
+
 it('validates daily windows and global views before collection', async () => {
   const catalog = await loadDataProviders(dailyProject());
   const source = catalog.get('demo.flow')!.dataset;
