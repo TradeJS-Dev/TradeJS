@@ -221,6 +221,24 @@ it('vetoes SHORT before native fill and releases its exact initial risk after na
   );
 });
 
+it('reports remaining slots after exits and before same-close submissions', async () => {
+  const entry = researchEntry('LONG');
+  const snapshots: { occupied: readonly string[]; available: number }[] = [];
+  const result = await researchReplay(entry, {
+    startingCapitalUsdt: 10000,
+    selectEntries(batch, _, capacity) {
+      snapshots.push(capacity);
+      const { ranked } = entry.selectEntries(batch);
+      return { ranked: ranked.slice(0, 1), pending: [] };
+    },
+  });
+  expect(snapshots).toEqual([
+    { occupied: [], available: 2 },
+    { occupied: ['BTCUSDT'], available: 1 },
+  ]);
+  expect(result.trades).toHaveLength(2);
+});
+
 it('enforces shared capital instead of changing native quantities to fit', async () => {
   const result = await researchReplay(researchEntry('LONG'), {
     startingCapitalUsdt: 150,
