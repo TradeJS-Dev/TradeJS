@@ -2,9 +2,13 @@
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
 import { sha256File } from './coreResearch/io';
+import { splitRiskStudy } from './marketResearch/strategies/splitRiskStudy';
 import { capture } from './marketResearch/strategies/capture';
 import { type Plan, read } from './marketResearch/strategies/artifacts';
-import type { Variant } from './marketResearch/strategies/features';
+import type {
+  AdmissionScope,
+  Variant,
+} from './marketResearch/strategies/features';
 
 export async function runWorker(args: string[]) {
   const [dir, idx, phase] = args;
@@ -23,6 +27,20 @@ export async function runWorker(args: string[]) {
     'Wrong runtime',
   );
   const index = Number(idx);
+  // node worker.cjs <studyDir> <experimentIndex> scope-risk
+  // Use the frozen split-risk inputs plus admission-scope.json containing
+  // {"pattern":"<selectedPattern>","side":"LONG"|"SHORT"}. Only soft
+  // rejections can be recovered. The base risk and other entries are kept.
+  if (phase === 'scope-risk') {
+    assert.ok(Number.isInteger(index) && index >= 0);
+    const scope = read<AdmissionScope>(join(dir, 'admission-scope.json'));
+    assert.ok(scope);
+    return splitRiskStudy(dir, __dirname, index, false, scope);
+  }
+  if (phase === 'split-risk' || phase === 'refine-risk') {
+    assert.ok(Number.isInteger(index) && index >= 0);
+    return splitRiskStudy(dir, __dirname, index, phase === 'refine-risk');
+  }
   const plan = read<Plan>(join(dir, 'plan.json'));
   assert.equal(plan.schema, 'tradejs-market-strategies/v1');
   assert.equal(plan.workerHash, await sha256File(__filename));

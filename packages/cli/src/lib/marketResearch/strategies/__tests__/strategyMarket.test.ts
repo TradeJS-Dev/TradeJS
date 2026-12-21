@@ -1,10 +1,16 @@
 import {
+  portfolioSizing,
+  type PortfolioCombination,
+} from '../portfolioCombination';
+import {
   declined,
   missedBreakdown,
   missedGrid,
   pairedEntries,
   selectMissed,
 } from '../missedSearch';
+import { recoveryReview, recoveryContext } from '../recoveryReview';
+import { refineEntry, possibleAdmissionSymbols } from '../splitRiskStudy';
 import { controlSource } from '../controlSource';
 /** @jest-environment node */
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -427,4 +433,221 @@ it('searches recovered fills across three development blocks, rejecting censored
     expect(() => missedGrid([{ ...current, fill }], split)).toThrow('mature');
   }
   expect(() => missedGrid([recover(row(121, 10))], split)).toThrow('mature');
+});
+
+it('narrows only recovered mature positions, enforcing support and a smaller development drawdown', () => {
+  const candidate = Array.from({ length: 40 }, (_, i) =>
+    recover(row(i * 3, i % 4 === 0 ? -3 : 3)),
+  );
+  const rule = { kind: 'admit' as const, where: [] };
+  const result = refineEntry([...candidate, row(101, 2)], rule, split);
+  expect(result.chosen?.moments).toBe(30);
+  expect(result.chosen?.dd).toBe(0);
+  expect(result.variant?.where[0].field).toBe('move15');
+  expect(refineEntry(candidate.slice(0, 20), rule, split).variant).toBeNull();
+  expect(() => refineEntry([row(130, 20)], rule, split)).toThrow('mature');
+  expect(() =>
+    refineEntry(
+      [
+        {
+          ...candidate[0],
+          fill: { ...candidate[0].fill!, known: split.cutoff },
+        },
+      ],
+      rule,
+      split,
+    ),
+  ).toThrow('mature');
+});
+it('separates entry clusters from exit streaks and ignores baseline exits', () => {
+  const loss = recover(row(2, -4));
+  const group = recoveryReview([
+    recover(row(6, 7)),
+    row(3, 14),
+    recover(row(4, -2)),
+    { ...loss, symbol: 'B' },
+    loss,
+  ]);
+  expect(group.episodes[0]).toMatchObject({
+    trades: 3,
+    instruments: 2,
+    moments: 2,
+    net: -10,
+    largestEntry: 2,
+  });
+  expect(group.entryGroups.simultaneous.net).toBe(-8);
+  expect(group.entryGroups.single.net).toBe(5);
+  expect(group.total.net).toBe(-3);
+  expect(group.netWithoutTop3).toBe(0);
+  expect(recoveryReview([]).episodes).toEqual([]);
+  expect(() => recoveryReview([loss, loss])).toThrow();
+});
+it('covers every potential scoped intervention on the control, even without fills', () => {
+  const declinedRow = {
+    ...row(2, 2),
+    approved: false,
+    selected: false,
+    fill: undefined,
+  };
+  const rule = {
+    kind: 'admit' as const,
+    scope: { side: 'LONG' as const, pattern: 'Flag' },
+    where: [{ field: 'move15' as const, op: '>=' as const, value: 10 }],
+  };
+  const result = possibleAdmissionSymbols(
+    [
+      declinedRow,
+      { ...declinedRow, symbol: 'B', side: 'SHORT' },
+      { ...declinedRow, symbol: 'C', hardBlock: true },
+      { ...declinedRow, symbol: 'D', approved: true },
+      { ...declinedRow, symbol: 'E', features: { ...f, move15: null } },
+    ],
+    rule,
+  );
+  expect([...result]).toEqual(['ALTUSDT']);
+});
+it('counts all simultaneous recovered decisions before fills and uses the unsigned market direction', () => {
+  const x: Observation = {
+    ...row(3, 5),
+    approved: false,
+    recovered: true,
+    side: 'SHORT',
+    features: { ...f, btc60: -25 },
+  };
+  const r = recoveryContext(
+    [
+      x,
+      { ...x, symbol: 'B', fill: undefined },
+      { ...x, symbol: 'C', side: 'LONG', features: { ...f, btc60: 25 } },
+      { ...row(3, 1), symbol: 'D' },
+      { ...x, time: 4 * DAY, features: { ...f, btc60: null } },
+    ],
+    [0, 25, 50],
+  );
+  expect(r).toMatchObject({
+    decisions: 4,
+    times: 2,
+    filled: 3,
+    maxSimultaneous: 3,
+  });
+  expect(r.joint['3/2']).toMatchObject({ trades: 2, moments: 1, net: 10 });
+  expect(r.byBtc.unknown.trades).toBe(1);
+  expect(() => recoveryContext([x, x], [])).toThrow('Duplicate');
+  expect(() => recoveryContext([], [1, 1])).toThrow('increasing');
+  expect(recoveryContext([], []).maxSimultaneous).toBe(0);
+});
+it('groups remaining soft rejects by child and distinct eligible symbols, before fills', () => {
+  const rules: PortfolioCombination = {
+    veto: [{ field: 'turnover', op: '<', value: 0.5 }],
+    recoveries: [
+      {
+        strategy: 'A',
+        scope: { pattern: 'Flag', side: 'SHORT' },
+        risk: 3,
+        where: [{ field: 'btc60', op: '<', value: 0 }],
+        minimumSymbols: 2,
+      },
+      {
+        strategy: 'B',
+        risk: 2,
+        where: [{ field: 'rangeBps', op: '>=', value: 400 }],
+      },
+    ],
+  };
+  const candidates = [
+    'x',
+    'x',
+    'y',
+    'z',
+    'other',
+    'alreadyPending',
+    'wrong',
+    'long',
+  ].map((symbol, index) => ({
+    id: String(index),
+    symbol,
+    strategy: index === 4 ? 'B' : 'A',
+    direction: index === 7 ? ('LONG' as const) : ('SHORT' as const),
+    stop: 10,
+    targets: [9],
+    gate: {
+      approved: false,
+      reason: 'soft',
+      rawQuality: 2,
+      explicitHardBlock: false,
+    },
+  }));
+  const data = new Map(
+    candidates.map((c) => [
+      c.id,
+      { ...f, turnover: c.symbol === 'z' ? 0.49 : 1, rangeBps: 400, btc60: -1 },
+    ]),
+  );
+  const patterns = new Map(
+    candidates.map((c) => [c.id, c.symbol === 'wrong' ? 'Other' : 'Flag']),
+  );
+  const run = (ids: string[]) =>
+    portfolioSizing(rules, candidates, data, patterns, new Set(ids));
+  expect([...run(['0', '1', '3', '4', '6', '7'])]).toEqual([
+    ['4', { risk: 2, simultaneous: 1 }],
+  ]);
+  expect([...run(['0', '2', '3', '4', '6', '7'])]).toEqual([
+    ['0', { risk: 3, simultaneous: 2 }],
+    ['2', { risk: 3, simultaneous: 2 }],
+    ['4', { risk: 2, simultaneous: 1 }],
+  ]);
+
+  const pending = new Set(['5', '4']);
+  const rejects = new Set(['0', '5', '4']);
+  expect([
+    ...portfolioSizing(rules, candidates, data, patterns, rejects, pending),
+  ]).toEqual([]);
+  rules.recoveries[0].replacePending = true;
+  expect([
+    ...portfolioSizing(
+      rules,
+      candidates,
+      data,
+      patterns,
+      rejects,
+      pending,
+    ).keys(),
+  ]).toEqual(['0', '5']);
+});
+it('sizes standalone shorts on the whole pre-submit group, even without pattern metadata', () => {
+  const rules: PortfolioCombination = {
+    recoveries: [
+      {
+        strategy: 'A',
+        scope: { side: 'SHORT' },
+        where: [{ field: 'btc60', op: '<', value: 0 }],
+        risk: 3,
+        groupRiskLimit: 10,
+      },
+    ],
+  };
+  const candidates = Array.from({ length: 6 }, (_, i) => ({
+    id: String(i),
+    symbol: 'ALT' + i,
+    strategy: 'A',
+    direction: i === 5 ? ('LONG' as const) : ('SHORT' as const),
+    stop: 12,
+    targets: [8],
+    gate: {
+      approved: false,
+      reason: 'soft',
+      rawQuality: 2,
+      explicitHardBlock: false,
+    },
+  }));
+  const data = new Map(candidates.map((c) => [c.id, { ...f, btc60: -1 }]));
+  const choose = (ids: string[]) =>
+    portfolioSizing(rules, candidates, data, new Map(), new Set(ids));
+  const all = choose(candidates.map((c) => c.id));
+  expect(all.size).toBe(5);
+  expect(all.get('0')).toEqual({ risk: 2, simultaneous: 5 });
+  expect(all.has('5')).toBe(false);
+  expect(choose(['0', '1']).get('1')).toEqual({ risk: 3, simultaneous: 2 });
+  rules.recoveries[0].groupRiskLimit = 0;
+  expect(() => choose(['0'])).toThrow('Invalid group risk limit');
 });

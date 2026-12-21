@@ -22,10 +22,11 @@ export type Predicate = {
   op: '<' | '>=';
   value: number;
 };
+export type AdmissionScope = { pattern: string; side: Direction };
 export type Variant =
   | { kind: 'control' }
   | { kind: 'probe' }
-  | { kind: 'admit'; where: Predicate[] }
+  | { kind: 'admit'; where: Predicate[]; scope?: AdmissionScope }
   | { kind: 'exclude'; where: Predicate[] }
   | { kind: 'hold'; bars: number };
 export const matches = (where: Predicate[], f: Features) =>
@@ -113,6 +114,10 @@ export interface Observation {
   reason: string | null;
   selected: boolean;
   recovered?: boolean;
+  pattern?: string;
+  simultaneous?: number;
+  replacedPending?: boolean;
+  targetRisk?: number;
   hardBlock?: boolean;
   quality: number | null;
   stop: number;

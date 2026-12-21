@@ -8,6 +8,16 @@ import type {
 import { matches, type Features, type Variant } from './features';
 import type { PortfolioCapture } from '../../portfolio/candidate';
 
+export function selectedPattern(signal: Signal) {
+  const context = signal.additionalIndicators?.tradingPatternsContext;
+  return context &&
+    typeof context === 'object' &&
+    'selectedPattern' in context &&
+    typeof context.selectedPattern === 'string'
+    ? context.selectedPattern
+    : undefined;
+}
+
 type Gate = PortfolioEntryCandidate['gate'];
 type Trial = Extract<Variant, { kind: 'probe' | 'admit' | 'control' }>;
 
@@ -123,6 +133,10 @@ export function missedAdmission(
       batch: PortfolioEntryBatch,
       captures: readonly PortfolioCapture[],
       data: Map<string, Features>,
+      narrow?: (
+        remaining: ReadonlySet<string>,
+        pending: ReadonlySet<string>,
+      ) => ReadonlySet<string>,
     ) {
       assert.equal(captures.length, batch.candidates.length);
       const restored = new Map<string, Gate>();
@@ -152,25 +166,40 @@ export function missedAdmission(
           continue;
         if (
           trial.kind === 'probe' ||
-          (trial.kind === 'admit' && matches(trial.where, data.get(c.id)!))
+          (trial.kind === 'admit' &&
+            (narrow || matches(trial.where, data.get(c.id)!)) &&
+            (!trial.scope ||
+              (trial.scope.side === c.direction &&
+                selectedPattern(signal) === trial.scope.pattern)))
         )
           eligible.add(c.id);
       }
       const baseline = entry.selectEntries(batch);
-      for (const p of baseline.pending) eligible.delete(p.candidateId);
+      const pending = new Set(baseline.pending.map((p) => p.candidateId));
+      if (!narrow) for (const id of pending) eligible.delete(id);
       for (const id of baseline.ranked) eligible.delete(id);
-      // The replay engine validates this same batch. Only qualifying, previously
-      // unselected decisions can change. Preserve native ranking and slot limits.
+      if (narrow) {
+        const keep = narrow(eligible, pending);
+        for (const id of eligible) if (!keep.has(id)) eligible.delete(id);
+      }
+      // Recompute ranks only after eligibility is frozen. A promoted pending
+      // offer must leave the confirmation queue exactly once.
       for (const c of batch.candidates)
         if (eligible.has(c.id))
           c.gate = { ...c.gate, approved: true, reason: null };
       const chosen = eligible.size ? entry.selectEntries(batch) : baseline;
       assert.deepEqual(
         chosen.pending,
-        baseline.pending,
+        baseline.pending.filter((p) => !eligible.has(p.candidateId)),
         'Unexpected change to native confirmations',
       );
-      return { chosen, restored, eligible };
+      for (const id of pending)
+        if (eligible.has(id))
+          assert.ok(
+            chosen.ranked.includes(id),
+            'Missing immediate replacement',
+          );
+      return { chosen, restored, eligible, pending };
     },
   };
 }

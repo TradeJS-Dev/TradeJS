@@ -70,9 +70,16 @@ type ChildRuntime = {
 
 export interface PortfolioReplayResearchOptions extends ReplayAccountConfig {
   instruments?: Readonly<Record<string, InstrumentDescriptor>>;
+  historyFactory?: (
+    folder: string,
+  ) => ReturnType<typeof createDiskBacktestHistory>;
   selectEntries?: (
     batch: PortfolioEntryBatch,
     captures: readonly PortfolioCapture[],
+    capacity: {
+      readonly occupied: readonly string[];
+      readonly available: number;
+    },
   ) => PortfolioEntrySelection | Promise<PortfolioEntrySelection>;
   onCapture?: (
     capture: PortfolioCapture,
@@ -84,14 +91,16 @@ export interface PortfolioReplayResearchOptions extends ReplayAccountConfig {
 export interface MarketReplayOptions
   extends Pick<
     PortfolioReplayResearchOptions,
-    'instruments' | 'selectEntries' | 'onCapture'
+    'instruments' | 'selectEntries' | 'onCapture' | 'historyFactory'
   > {
   funding: 'disabled' | 'historical';
   /** Independent strategies can reuse a native signal ID on different symbols. */
   scopeIdsBySymbol?: boolean;
-  historyFactory?: (
-    folder: string,
-  ) => ReturnType<typeof createDiskBacktestHistory>;
+  recordOrders?: (
+    symbol: string,
+    test: TestConnector,
+    create: () => TestConnector,
+  ) => void;
   maxHoldBars?: number;
 }
 export interface PortfolioReplayWindow {
@@ -182,9 +191,9 @@ export async function replayPortfolioStrategy({
           symbols.includes('ETHUSDT'),
       );
       const tape = openPortfolioSnapshot(snapshotDirectory, symbols);
-      const history = (
-        marketStudy?.historyFactory ?? createDiskBacktestHistory
-      )(snapshotDirectory);
+      const history = (study?.historyFactory ?? createDiskBacktestHistory)(
+        snapshotDirectory,
+      );
       const replayKey = `portfolio-replay:${entry.manifest.name}:${start}:${end}`;
       const { feeRate, slippageBps, maxPositions } = entry.execution;
       const account = research
@@ -290,41 +299,44 @@ export async function replayPortfolioStrategy({
                 ready / ratio,
               );
             const rates = funding.get(symbol)!;
-            const test = createTestConnector(offlineConnector, {
-              instrument: study?.instruments?.[symbol],
-              aiEnabled: true,
-              fastMode: true,
-              fundingRates: rates,
-              executionCostModel: {
-                fees: {
-                  makerRate: feeRate,
-                  takerRate: feeRate,
-                  source: 'config',
+            const makeConnector = () =>
+              createTestConnector(offlineConnector, {
+                instrument: study?.instruments?.[symbol],
+                aiEnabled: true,
+                fastMode: true,
+                fundingRates: rates,
+                executionCostModel: {
+                  fees: {
+                    makerRate: feeRate,
+                    takerRate: feeRate,
+                    source: 'config',
+                  },
+                  slippage: {
+                    baseBps: slippageBps,
+                    spreadMultiplier: 0,
+                    marketImpactBps: 0,
+                    delayRiskMultiplier: 0,
+                    source: 'config',
+                  },
+                  funding: {
+                    enabled: marketStudy?.funding !== 'disabled',
+                    source:
+                      marketStudy?.funding === 'disabled'
+                        ? 'disabled'
+                        : 'historical',
+                    points: rates.length,
+                  },
+                  leverage: {
+                    requested: executionConfig.LEVERAGE,
+                    effective: executionConfig.LEVERAGE,
+                    maxAllowed: null,
+                  },
+                  quality: 'full',
+                  capturedAt: 0,
                 },
-                slippage: {
-                  baseBps: slippageBps,
-                  spreadMultiplier: 0,
-                  marketImpactBps: 0,
-                  delayRiskMultiplier: 0,
-                  source: 'config',
-                },
-                funding: {
-                  enabled: marketStudy?.funding !== 'disabled',
-                  source:
-                    marketStudy?.funding === 'disabled'
-                      ? 'disabled'
-                      : 'historical',
-                  points: rates.length,
-                },
-                leverage: {
-                  requested: executionConfig.LEVERAGE,
-                  effective: executionConfig.LEVERAGE,
-                  maxAllowed: null,
-                },
-                quality: 'full',
-                capturedAt: 0,
-              },
-            });
+              });
+            const test = makeConnector();
+            marketStudy?.recordOrders?.(symbol, test, makeConnector);
             const runtime: ChildRuntime = {
               name,
               symbol,
@@ -712,6 +724,10 @@ export async function replayPortfolioStrategy({
                   ? await study.selectEntries(
                       batch,
                       offers.map(({ entry: offer }) => offer.captured),
+                      {
+                        occupied: [...occupied],
+                        available: maxPositions - occupied.size,
+                      },
                     )
                   : entry.selectEntries(batch);
                 validatePortfolioSelection(batch, selection, step);

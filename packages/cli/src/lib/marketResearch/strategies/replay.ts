@@ -1,4 +1,11 @@
-import { missedAdmission } from './missedAdmission';
+import {
+  portfolioSizing,
+  sizePortfolioOrder,
+  type PortfolioCombination,
+  type Sizing,
+} from './portfolioCombination';
+import type { RiskReplay } from './riskReplay';
+import { missedAdmission, selectedPattern } from './missedAdmission';
 import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,7 +16,13 @@ import {
   type PortfolioReplayWindow,
 } from '../../replay/portfolioStrategyReplay';
 import { M15 } from '../features';
-import { type Variant, features, permits, type Observation } from './features';
+import {
+  type Variant,
+  features,
+  matches,
+  permits,
+  type Observation,
+} from './features';
 import {
   type Experiment,
   marketInstruments,
@@ -49,6 +62,8 @@ export async function replayBatch(params: {
   window: PortfolioReplayWindow;
   variant: Variant;
   hookReason?: string;
+  riskReplay?: RiskReplay;
+  combination?: PortfolioCombination;
   progress?: (t: number) => void;
 }) {
   const { dir, market, dataset, experiment, deps, window, variant } = params;
@@ -58,6 +73,29 @@ export async function replayBatch(params: {
     deps,
     dataset.window.symbols.length,
   );
+  const combo = params.combination;
+  if (combo)
+    assert.ok(
+      (portfolio ||
+        [...combo.recoveries, ...(combo.direct ?? [])].every(
+          (rule) =>
+            rule.strategy === experiment.name &&
+            !('replacePending' in rule && rule.replacePending),
+        )) &&
+        !params.riskReplay &&
+        !params.hookReason &&
+        (combo.recoveries.length
+          ? variant.kind === 'admit' &&
+            variant.where.length === 0 &&
+            !variant.scope
+          : variant.kind === 'control'),
+      'Invalid combination experiment',
+    );
+  if (params.riskReplay)
+    assert.ok(
+      !portfolio && variant.kind === 'admit',
+      'Require independent direct entries',
+    );
   const admission =
     variant.kind === 'probe' ||
     variant.kind === 'admit' ||
@@ -88,6 +126,7 @@ export async function replayBatch(params: {
         storage.createDiskBacktestHistory(folder, { compress: true }),
       instruments: marketInstruments(market),
       funding: 'disabled',
+      recordOrders: params.riskReplay?.record,
       scopeIdsBySymbol: !portfolio,
       maxHoldBars: variant.kind === 'hold' ? variant.bars : undefined,
       selectEntries(batch, captures) {
@@ -106,21 +145,68 @@ export async function replayBatch(params: {
             ),
           ]),
         );
-        const retry = admission?.select(batch, captures, data);
+        const patterns = new Map(
+          batch.candidates.map((c, j) => [
+            c.id,
+            selectedPattern(captures[j].signal),
+          ]),
+        );
+        let recover = new Map<string, Sizing>();
+        const retry = admission?.select(
+          batch,
+          captures,
+          data,
+          combo
+            ? (rejected, pending) => {
+                recover = portfolioSizing(
+                  combo,
+                  batch.candidates,
+                  data,
+                  patterns,
+                  rejected,
+                  pending,
+                );
+                return new Set(recover.keys());
+              }
+            : undefined,
+        );
         const chosen = retry?.chosen ?? entry.selectEntries(batch);
+        const direct = new Set(chosen.ranked);
         const selected = new Set([
           ...chosen.ranked,
           ...chosen.pending.map((p) => p.candidateId),
         ]);
         const keep = new Set<string>();
-        for (const c of batch.candidates) {
+        for (const [j, c] of batch.candidates.entries()) {
           const f = data.get(c.id)!;
           const original = retry?.restored.get(c.id) ?? c.gate;
           assert.ok(!signals.has(c.id), 'Duplicate captured signal ' + c.id);
-          const take = selected.has(c.id) && permits(variant, f);
+          const take =
+            selected.has(c.id) &&
+            permits(variant, f) &&
+            !matches(combo?.veto ?? [], f);
+          const sizing = recover.get(c.id);
+          const pattern = patterns.get(c.id);
+          const targetRisk =
+            combo && take && direct.has(c.id)
+              ? sizePortfolioOrder(
+                  combo,
+                  c,
+                  captures[j],
+                  pattern,
+                  Number(config.MAX_LOSS_VALUE),
+                  sizing,
+                )
+              : undefined;
           if (take) keep.add(c.id);
           signals.set(c.id, {
             strategy: c.strategy,
+            pattern,
+            targetRisk,
+            simultaneous: sizing?.simultaneous,
+            ...(sizing && retry?.pending.has(c.id)
+              ? { replacedPending: true }
+              : {}),
             symbol: c.symbol,
             side: c.direction,
             time,
@@ -178,5 +264,6 @@ export async function replayBatch(params: {
     };
   }
   assert.equal(replay.stats.filled, replay.trades.length);
+  params.riskReplay?.bind(signals);
   return [...signals.values()];
 }

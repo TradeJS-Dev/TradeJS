@@ -1,3 +1,6 @@
+import { sizePortfolioOrder } from '../../marketResearch/strategies/portfolioCombination';
+import { RiskReplay } from '../../marketResearch/strategies/riskReplay';
+import type { Observation } from '../../marketResearch/strategies/features';
 import { missedAdmission } from '../../marketResearch/strategies/missedAdmission';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -219,6 +222,24 @@ it('vetoes SHORT before native fill and releases its exact initial risk after na
     10000 + result.trades.reduce((sum, t) => sum + t.pnl, 0),
     8,
   );
+});
+
+it('reports remaining slots after exits and before same-close submissions', async () => {
+  const entry = researchEntry('LONG');
+  const snapshots: { occupied: readonly string[]; available: number }[] = [];
+  const result = await researchReplay(entry, {
+    startingCapitalUsdt: 10000,
+    selectEntries(batch, _, capacity) {
+      snapshots.push(capacity);
+      const { ranked } = entry.selectEntries(batch);
+      return { ranked: ranked.slice(0, 1), pending: [] };
+    },
+  });
+  expect(snapshots).toEqual([
+    { occupied: [], available: 2 },
+    { occupied: ['BTCUSDT'], available: 1 },
+  ]);
+  expect(result.trades).toHaveLength(2);
 });
 
 it('enforces shared capital instead of changing native quantities to fit', async () => {
@@ -731,7 +752,12 @@ it('replays a rejected entry through the native connector only for a matching so
     ranked: candidates.filter((c) => c.gate.approved).map((c) => c.id),
     pending: [],
   });
-  const run = async (mode: 'base' | 'probe' | 'admit') => {
+  const run = async (
+    mode: 'base' | 'probe' | 'admit',
+    scope?: { side: 'LONG' | 'SHORT'; pattern: string },
+    pattern?: string,
+    risk?: number,
+  ) => {
     const admission =
       mode === 'base'
         ? undefined
@@ -741,6 +767,7 @@ it('replays a rejected entry through the native connector only for a matching so
               ? { kind: mode }
               : {
                   kind: mode,
+                  scope,
                   where: [{ field: 'body', op: '>=', value: 0.2 }],
                 },
           );
@@ -778,7 +805,29 @@ it('replays a rejected entry through the native connector only for a matching so
               },
             ]),
           );
-          const { chosen, restored } = admission.select(batch, captures, data);
+          if (pattern)
+            for (const { signal } of captures) {
+              signal.additionalIndicators = {
+                ...signal.additionalIndicators,
+                tradingPatternsContext: { selectedPattern: pattern },
+              };
+            }
+          const { chosen, restored, eligible } = admission.select(
+            batch,
+            captures,
+            data,
+          );
+          for (const [j, c] of batch.candidates.entries()) {
+            if (risk && eligible.has(c.id))
+              sizePortfolioOrder(
+                { recoveries: [] },
+                c,
+                captures[j],
+                pattern,
+                10,
+                { risk },
+              );
+          }
           expect(
             [...restored.values()].every(
               (g) => g.reason === 'AI_QUALITY_BELOW_MIN (0 < 4)',
@@ -794,7 +843,17 @@ it('replays a rejected entry through the native connector only for a matching so
     'BTCUSDT',
     'BTCUSDT',
   ]);
+  const scoped = { side: 'LONG' as const, pattern: 'Flag' };
+  expect((await run('admit', scoped)).trades).toHaveLength(0);
+  expect((await run('admit', scoped, 'Diamond')).trades).toHaveLength(0);
+  expect(
+    (await run('admit', { ...scoped, side: 'SHORT' }, 'Flag')).trades,
+  ).toHaveLength(0);
+  expect((await run('admit', scoped, 'Flag')).trades).toHaveLength(1);
   const actual = await run('admit');
+  const small = await run('admit', undefined, undefined, 3);
+  expect(small.trades[0].qty).toBeCloseTo(actual.trades[0].qty * 0.3);
+  expect(small.trades[0].entry).toBe(actual.trades[0].entry);
   expect(actual.trades).toHaveLength(1);
   expect(actual.trades[0]).toMatchObject({
     symbol: 'BTCUSDT',
@@ -852,4 +911,95 @@ it('observes one explicit hook rejection, leaving other reasons and existing app
       kind === 'control' ? ['BTCUSDT'] : ['BTCUSDT', 'BTCUSDT'],
     );
   }
+});
+it('replays a smaller raw quantity through exchange rounding only on recovered trades', async () => {
+  const entry = researchEntry('LONG', '15', true);
+  const recorder = new RiskReplay();
+  const result = await replayPortfolioStrategy({
+    entry,
+    config: entry.defaults,
+    userName: 'market-test',
+    connectorName: 'bybit',
+    snapshotDirectory: path.join(projectRoot, folder),
+    window,
+    marketStudy: {
+      scopeIdsBySymbol: true,
+      funding: 'disabled',
+      maxHoldBars: 2,
+      recordOrders: recorder.record,
+      instruments: Object.fromEntries(
+        symbols.map((symbol) => [
+          symbol,
+          {
+            provider: 'bybit',
+            symbol,
+            kind: 'perpetual',
+            assetClass: 'crypto',
+            universe: 'crypto',
+            status: 'trading',
+            venueMetadata: { qtyStep: '0.3', minOrderQty: '0.3' },
+          },
+        ]),
+      ),
+    },
+  });
+  const rows = new Map<string, Observation>();
+  for (const t of result.trades) {
+    const recovered = t.symbol === 'ETHUSDT';
+    rows.set(t.signalId!, {
+      strategy: 'example',
+      symbol: t.symbol,
+      side: t.direction,
+      time: t.entry,
+      approved: !recovered,
+      selected: true,
+      recovered,
+      quality: null,
+      stop: 50,
+      reason: null,
+      features: {
+        move15: null,
+        move60: null,
+        move240: null,
+        moveDay: null,
+        btc60: null,
+        relative60: null,
+        turnover: null,
+        volume: null,
+        rangeLocation: null,
+        closeLocation: null,
+        rangeBps: null,
+        breadth: null,
+        impulse98969: null,
+        body: null,
+      },
+      fill: {
+        entry: t.entry,
+        exit: t.exit,
+        known: t.outcomeKnownAt!,
+        net: t.pnl,
+        price: t.entryPrice,
+        qty: t.qty,
+        fee: t.fee,
+        slippage: t.slippage,
+        delayed: false,
+        forced: !!t.forcedClose,
+        requested: 10,
+        planned: null,
+      },
+    });
+  }
+  recorder.bind(rows);
+  const reference = await recorder.run(10);
+  expect(reference).toHaveLength(4);
+  const half = await recorder.run(5);
+  expect(
+    half
+      .filter((r) => r.recovered)
+      .every((r) => r.fill?.qty === 0.3 && r.fill.requested === 5),
+  ).toBe(true);
+  expect(half.filter((r) => !r.recovered)).toEqual(
+    reference.filter((r) => !r.recovered),
+  );
+  await expect(recorder.run(2)).rejects.toThrow('Sizing changed admission');
 });
