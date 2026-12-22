@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Chart, registerIndicator } from 'klinecharts';
+import { Chart, registerIndicator, type KLineData } from 'klinecharts';
 import { Indicator, KlineChartData } from '@tradejs/types';
 import { IndicatorRendererConfig } from '#store';
+import type { UIFilters } from '#app/types/ui';
+import {
+  useProviderSeries,
+  providerTooltip,
+  providerPlot,
+} from './useProviderSeries';
 
 type RenderersMap = Record<string, IndicatorRendererConfig>;
 type RuntimeEntry = {
@@ -13,6 +19,7 @@ type RuntimeEntry = {
   minHeight: number;
   shortName: string;
   figures: IndicatorRendererConfig['figures'];
+  provider?: IndicatorRendererConfig['provider'];
   calc: ReturnType<typeof createCalc>;
 };
 
@@ -48,9 +55,7 @@ const createFigureStyles = (
 const createCalc = (renderer: IndicatorRendererConfig) => {
   const figures = renderer.figures || [];
 
-  return (
-    kLineDataList: Array<{ timestamp?: number } & Record<string, unknown>>,
-  ) => {
+  return (kLineDataList: KLineData[]) => {
     return kLineDataList.reduce<
       Record<number, Record<string, number | undefined>>
     >((acc, candle) => {
@@ -71,8 +76,8 @@ const createCalc = (renderer: IndicatorRendererConfig) => {
           continue;
         }
 
-        const raw = candle[figure.key];
-        const value = Number(raw);
+        const raw: unknown = Reflect.get(candle, figure.key);
+        const value = raw == null || raw === '' ? NaN : Number(raw);
         point[figure.key] = Number.isFinite(value) ? value : undefined;
       }
 
@@ -97,6 +102,7 @@ const ensureIndicator = (
   indicatorRuntimeId: string,
   paneId: string,
   minHeight = 100,
+  provider = false,
 ) => {
   if (chart.getIndicators({ id: indicatorRuntimeId }).length > 0) {
     return;
@@ -105,6 +111,13 @@ const ensureIndicator = (
   chart.createIndicator({ name: indicatorName, id: indicatorRuntimeId }, true, {
     id: paneId,
     minHeight,
+    ...(provider && {
+      axis: {
+        gap: {
+          top: (chart.getSize()?.width ?? 0) < 650 ? 1.8 * minHeight : 0.35,
+        },
+      },
+    }),
   });
 };
 
@@ -113,6 +126,7 @@ export const usePluginIndicators = (
   indicators: Record<string, Indicator>,
   indicatorRenderers: RenderersMap,
   data: KlineChartData,
+  filters: UIFilters,
 ) => {
   const registeredIndicatorsRef = useRef(new Set<string>());
 
@@ -134,10 +148,27 @@ export const usePluginIndicators = (
               indicators[indicatorId]?.label ||
               indicatorId,
             figures: renderer.figures,
+            provider: renderer.provider,
             calc: createCalc(renderer),
           };
         }),
     [indicatorRenderers, indicators],
+  );
+
+  const providerIds = useMemo(
+    () =>
+      runtimeEntries
+        .filter((entry) => entry.enabled && entry.provider)
+        .map((entry) => entry.indicatorId),
+    [runtimeEntries],
+  );
+  const series = useProviderSeries(chart, data, filters, providerIds);
+  const plots = useMemo(
+    () =>
+      Object.fromEntries(
+        providerIds.map((id) => [id, providerPlot(series?.[id])]),
+      ),
+    [series, providerIds],
   );
 
   useEffect(() => {
@@ -156,7 +187,7 @@ export const usePluginIndicators = (
           type: figure.type || 'line',
           styles: createFigureStyles(figure),
         })) as any,
-        calc: entry.calc as any,
+        calc: entry.calc,
       });
 
       registeredIndicatorsRef.current.add(entry.indicatorName);
@@ -180,11 +211,22 @@ export const usePluginIndicators = (
         entry.indicatorRuntimeId,
         entry.paneId,
         entry.minHeight,
+        !!entry.provider,
       );
 
+      const loaded = series?.[entry.indicatorId];
       const updated = chart.overrideIndicator({
         name: entry.indicatorName,
-        calc: entry.calc as any,
+        ...(entry.provider
+          ? {
+              calc: () => plots[entry.indicatorId],
+              createTooltipDataSource: providerTooltip(
+                entry.shortName,
+                entry.provider,
+                loaded,
+              ),
+            }
+          : { calc: entry.calc }),
       });
 
       if (!updated) {
@@ -194,10 +236,11 @@ export const usePluginIndicators = (
           entry.indicatorRuntimeId,
           entry.paneId,
           entry.minHeight,
+          !!entry.provider,
         );
       }
     }
-  }, [chart, runtimeEntries, data]);
+  }, [chart, runtimeEntries, data, series, plots]);
 
   useEffect(() => {
     return () => {
@@ -209,4 +252,35 @@ export const usePluginIndicators = (
       }
     };
   }, [chart, runtimeEntries]);
+
+  // Keep the full event question and the last closed observation available
+  // to assistive technology even if the canvas legend needs a shorter label.
+  return useMemo(
+    () =>
+      runtimeEntries
+        .flatMap((entry) => {
+          if (!entry.enabled || !entry.provider) return [];
+          const loaded = series?.[entry.indicatorId];
+          const last = Object.keys(
+            typeof loaded === 'object' ? loaded.points : {},
+          ).at(-1);
+          const timestamp = last === undefined ? undefined : Number(last);
+          const tooltip = providerTooltip(
+            entry.shortName,
+            entry.provider,
+            loaded,
+          )({
+            crosshair: { timestamp },
+            bounding: { width: Infinity },
+          });
+          return [
+            tooltip.name + tooltip.calcParamsText,
+            ...tooltip.legends.map(
+              (item) => String(item.title) + String(item.value),
+            ),
+          ];
+        })
+        .join(', ') || undefined,
+    [runtimeEntries, series],
+  );
 };

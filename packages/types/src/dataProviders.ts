@@ -248,6 +248,8 @@ export type DataDecision = {
 };
 export interface DataRun {
   inputs: readonly DataInput[];
+  /** Exact provider packages used by a saved backtest, keyed by dataset. */
+  packages?: Readonly<Record<string, { name: string; version: string }>>;
   snapshot?: DataSnapshot | null;
   diagnostic?: boolean;
   bindings?: readonly DataBinding[];

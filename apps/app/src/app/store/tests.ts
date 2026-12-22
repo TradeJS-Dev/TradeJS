@@ -669,6 +669,7 @@ export const useBacktest = (id: string | undefined, strategyHint?: string) => {
 
   return {
     backtest: backtest ?? emptyOrderLog,
+    strategyName,
     loading: Boolean(id && !backtest && request?.id !== id),
     unavailable: Boolean(
       id && !backtest && request?.id === id && request.unavailable,

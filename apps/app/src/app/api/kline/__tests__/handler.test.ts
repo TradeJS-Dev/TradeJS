@@ -79,6 +79,25 @@ describe('kline route handler', () => {
     });
   });
 
+  it('keeps archive indicators out of the shared candle cache and avoids fetching BTC for them', async () => {
+    mockGetRegisteredIndicatorEntries.mockReturnValue([
+      {
+        indicator: { id: 'macro' },
+        renderer: { provider: { dataset: 'demo.flow' } },
+      },
+    ]);
+    const kline = jest.fn().mockResolvedValue([makeCandle(900000, 100)]);
+    mockGetConnectorCreatorByProvider.mockReturnValue(() => ({ kline }));
+    await POST(makeRequest({ start: 900000, end: 1800000 }), {
+      params: Promise.resolve({
+        provider: 'bybit',
+        symbol: 'SOLUSDT',
+        interval: '15',
+      }),
+    });
+    expect(kline).toHaveBeenCalledTimes(1);
+    expect(mockCreateIndicators).not.toHaveBeenCalled();
+  });
   it('loads plugin registry only once across requests', async () => {
     const klineMock = jest
       .fn()

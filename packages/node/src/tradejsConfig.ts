@@ -4,15 +4,18 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import {
   normalizeTradejsConfigHooks,
   normalizeProviderNames,
+  validateIndicatorInputs,
   type TradejsConfigHooks,
 } from '@tradejs/core/config';
 import { logger } from '@tradejs/infra/logger';
 import type {
+  DataInput,
   RuntimeLaunchReportBindings,
   TradejsRuntimeDeclaration,
 } from '@tradejs/types';
 
 export interface TradejsProjectConfig {
+  indicatorInputs?: readonly DataInput[];
   dataProviders?: string[];
   dataProviderScope?: string;
   strategies?: string[];
@@ -62,6 +65,8 @@ const normalizeConfig = (rawConfig: unknown): TradejsProjectConfig => {
 
   const config = rawConfig as Record<string, unknown>;
   const dataProviders = normalizeProviderNames(config.dataProviders);
+  const indicatorInputs = config.indicatorInputs ?? [];
+  validateIndicatorInputs(indicatorInputs);
   const dataProviderScope = config.dataProviderScope;
   if (
     dataProviderScope !== undefined &&
@@ -104,6 +109,7 @@ const normalizeConfig = (rawConfig: unknown): TradejsProjectConfig => {
   return {
     strategies,
     indicators,
+    ...(indicatorInputs.length ? { indicatorInputs } : {}),
     connectors,
     ...(dataProviders.length ? { dataProviders } : {}),
     ...(dataProviderScope !== undefined ? { dataProviderScope } : {}),

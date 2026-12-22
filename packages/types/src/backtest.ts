@@ -367,6 +367,18 @@ export interface TestingBoxResult {
   inlineReplaySignalEvaluations?: RuntimeSignalEvaluationRecord[];
   dataSummary?: {
     decisions: number;
+    /** Decision timestamps in milliseconds. One field can be available while another is still warming up. */
+    firstAsOf?: number;
+    coverage?: Record<
+      string,
+      Record<
+        string,
+        {
+          available: number;
+          missing: Record<string, number>;
+        }
+      >
+    >;
     hash: string;
     statuses: Record<
       string,

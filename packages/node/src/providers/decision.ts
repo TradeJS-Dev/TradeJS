@@ -14,8 +14,18 @@ import type {
   DataBinding,
   StrategyManifest,
   DataObservation,
+  IndicatorProviderSource,
+  IndicatorProviderSeries,
+  Interval,
 } from '@tradejs/types';
-import { loadDataProviders, providerScope, resolveDataInputs } from './catalog';
+import { intervalToMs } from '@tradejs/core/data';
+import { loadTradejsConfig } from '../tradejsConfig';
+import {
+  getProviderPackages,
+  loadDataProviders,
+  providerScope,
+  resolveDataInputs,
+} from './catalog';
 import {
   coversSubjectWindow,
   providerGaps,
@@ -52,6 +62,14 @@ export async function createDataPlan(
     run.inputs,
     manifest,
   );
+  if (run.packages) {
+    const installed = await getProviderPackages(root, run.inputs);
+    for (const [dataset, { name, version }] of Object.entries(installed)) {
+      const saved = run.packages[dataset];
+      if (saved?.name !== name || saved.version !== version)
+        throw Error('Backtest provider package mismatch: ' + dataset);
+    }
+  }
   if (
     bindings &&
     providerHash(
@@ -219,6 +237,7 @@ async function project(
   plan: Plan,
   { entry, subject, archive, group }: DecisionWindow,
   t: number,
+  purpose: 'decision' | 'chart' = 'decision',
 ): Promise<{ slice: DataSlice; news?: NewsSource }> {
   const { dataset: ds, input, fields, mappingHash } = entry;
   const periodEnd = group?.ends.size ? Math.max(...group.ends) : undefined;
@@ -231,12 +250,21 @@ async function project(
         : {},
     revisionHash: providerHash({ input, subject, mappingHash, t }),
   };
-  const absent = (status: DataStatus, revisionHash = base.revisionHash) => ({
+  const absent = (
+    status: DataStatus,
+    revisionHash = base.revisionHash,
+    reasons?: Readonly<Record<string, string>>,
+  ) => ({
     slice: {
       ...base,
       revisionHash,
       status,
-      missing: Object.fromEntries(fields.map((k) => [k, status])),
+      missing: Object.fromEntries(
+        fields.map((k) => {
+          const reason = reasons?.[k];
+          return [k, typeof reason === 'string' && reason ? reason : status];
+        }),
+      ),
     },
   });
   if (!subject) return absent('unmapped');
@@ -272,13 +300,18 @@ async function project(
       ? calendarHistory(archive.rows, t, from, to, diagnostic)
       : schedule?.rows ??
         selectProviderRows(archive.rows, t, from, to, diagnostic);
-    const revisionHash = providerHash({
-      input,
-      subject,
-      mappingHash,
-      rows,
-      coverage,
-    });
+    // Chart values are not decision evidence. Avoid serializing a day's
+    // order books for each pixel. Decision hashes always include the full input.
+    const revisionHash =
+      purpose === 'chart'
+        ? base.revisionHash
+        : providerHash({
+            input,
+            subject,
+            mappingHash,
+            rows,
+            coverage,
+          });
     if (schedule && schedule.status !== 'available')
       return absent(schedule.status, revisionHash);
     if (!coverage.length) return absent('unavailable', revisionHash);
@@ -360,6 +393,7 @@ async function project(
         return absent(
           output.status === 'stale' ? 'stale' : 'unavailable',
           revisionHash,
+          output.missing,
         );
     }
     const missing: Record<string, string> = {};
@@ -475,3 +509,77 @@ export async function resolveDataFrame(
   };
 }
 export type DataFrame = Awaited<ReturnType<typeof resolveDataFrame>>;
+
+/** Project a bounded chart window using the same as-of rules as the strategy.
+ * A saved run must never silently consult the current project binding. */
+export async function readIndicatorSeries({
+  root,
+  source,
+  symbol,
+  interval,
+  timestamps,
+  saved,
+  signal,
+}: {
+  root: string;
+  source: IndicatorProviderSource;
+  symbol: string;
+  interval: Interval;
+  timestamps: readonly number[];
+  saved?: Pick<DataRun, 'inputs' | 'snapshot' | 'packages'> | null;
+  signal?: AbortSignal;
+}): Promise<IndicatorProviderSeries | null> {
+  if (saved !== undefined && !saved?.snapshot) return null;
+  const inputs = saved
+    ? saved.inputs
+    : (await loadTradejsConfig(root)).indicatorInputs;
+  const input = inputs?.find((x) => x.dataset === source.dataset);
+  if (!input) return null;
+  const snapshot = await prepareDataSnapshot(
+    root,
+    saved?.snapshot ?? undefined,
+  );
+  if (!snapshot) return null;
+  const plan = await createDataPlan(root, symbol, undefined, {
+    inputs: [{ ...input, mode: 'observe' }],
+    snapshot,
+    packages: saved?.packages,
+  });
+  const entry = plan.resolved[0];
+  if (
+    entry.dataset.kind !== 'features' ||
+    source.metrics.some(({ key }) => !entry.fields.includes(key))
+  )
+    throw Error('Invalid indicator provider fields');
+  const title = source.titleParams
+    .map((k) => entry.input.params[k])
+    .filter((v) => typeof v === 'string')
+    .join(' · ');
+  const points: IndicatorProviderSeries['points'] = {};
+  const now = Date.now();
+  const width = intervalToMs(interval);
+  for (const stamp of timestamps) {
+    signal?.throwIfAborted();
+    const close = stamp + width;
+    if (close > now) continue;
+    const [window] = await decisionWindows(plan, close);
+    const { slice } = await project(plan, window, close, 'chart');
+    const sourceAt =
+      source.sourceTime && slice.diagnostics?.[source.sourceTime];
+    const values: Record<string, number | null> = {};
+    for (const { key } of source.metrics) {
+      const value = slice.values[key];
+      values[key] =
+        typeof value === 'number' && Number.isFinite(value) ? value : null;
+    }
+    points[stamp] = {
+      status: slice.status,
+      values,
+      ...(slice.status === 'unavailable' && source.metrics.length
+        ? { reason: slice.missing[source.metrics[0].key] }
+        : {}),
+      ...(typeof sourceAt === 'number' ? { sourceAt } : {}),
+    };
+  }
+  return { title, points };
+}

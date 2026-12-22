@@ -20,11 +20,33 @@ export interface IndicatorPluginFigureRenderer {
 }
 
 export interface IndicatorPluginRenderer {
+  /** Resolve the plotted fields at candle close from a project-owned input. */
+  provider?: IndicatorProviderSource;
   indicatorName?: string;
   shortName?: string;
   paneId?: string;
   minHeight?: number;
   figures: IndicatorPluginFigureRenderer[];
+}
+
+export interface IndicatorProviderSource {
+  dataset: string;
+  titleParams: readonly string[];
+  sourceTime?: string;
+  metrics: readonly { key: string; label: string; unit: string }[];
+}
+
+export interface IndicatorProviderSeries {
+  title: string;
+  points: Record<
+    number,
+    {
+      status: import('./dataProviders').DataStatus;
+      reason?: string;
+      values: Record<string, number | null>;
+      sourceAt?: number;
+    }
+  >;
 }
 
 export interface IndicatorPluginEntry {

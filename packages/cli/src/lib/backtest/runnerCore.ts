@@ -429,7 +429,10 @@ export const prepareRunEnvironment = async (
 };
 
 import { validateDataInputs } from '@tradejs/core/config';
-import { prepareDataSnapshot } from '@tradejs/node/dataProviders';
+import {
+  getProviderPackages,
+  prepareDataSnapshot,
+} from '@tradejs/node/dataProviders';
 
 const resolveBacktestData = async () => {
   if (flags.dataInputs == null && flags.dataSnapshot == null) return;
@@ -444,7 +447,11 @@ const resolveBacktestData = async () => {
     throw Error('Invalid --dataSnapshot');
   const snapshot = await prepareDataSnapshot(projectRoot, expected);
   if (!snapshot) throw Error('Provider archive unavailable for this backtest');
-  return { inputs, snapshot };
+  return {
+    inputs,
+    snapshot,
+    packages: await getProviderPackages(projectRoot, inputs),
+  };
 };
 
 export const buildPreparedTestSuite = async ({

@@ -2,28 +2,12 @@ import { useEffect, useMemo, useRef } from 'react';
 import _ from 'lodash';
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { Indicators } from '@tradejs/types';
+import type { Indicators, IndicatorPluginRenderer } from '@tradejs/types';
 import type { Items } from '#app/types/ui';
 
 const LOCAL_STORAGE_KEY = 'indicators';
 
-export interface IndicatorRendererFigure {
-  key: string;
-  title?: string;
-  type?: 'line' | 'bar';
-  color?: string;
-  lineWidth?: number;
-  dashed?: boolean;
-  constant?: number;
-}
-
-export interface IndicatorRendererConfig {
-  indicatorName?: string;
-  shortName?: string;
-  paneId?: string;
-  minHeight?: number;
-  figures: IndicatorRendererFigure[];
-}
+export type IndicatorRendererConfig = IndicatorPluginRenderer;
 
 export interface IndicatorRendererDescriptor {
   indicatorId: string;

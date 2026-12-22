@@ -1,5 +1,6 @@
 import type {
   ConnectorPluginDefinition,
+  DataInput,
   PortfolioStrategyEntry,
   Connector,
   Interval,
@@ -99,10 +100,12 @@ export interface TradejsConfigHooks {
   >;
 }
 
-import { normalizeProviderNames } from './providerConfig';
+import { normalizeProviderNames, validateDataInputs } from './providerConfig';
 export * from './providerConfig';
 
 export interface TradejsConfig {
+  /** Read-only bindings for indicator panes, independent of strategy inputs. */
+  indicatorInputs?: readonly DataInput[];
   dataProviders?: string[];
   dataProviderScope?: string;
   strategies?: PluginModuleSpecifier[];
@@ -177,7 +180,21 @@ export const normalizeTradejsConfigHooks = (
   hooks?: TradejsConfigHooks,
 ): TradejsConfigHooks | undefined => mergeTradejsConfigHooks(hooks);
 
+export function validateIndicatorInputs(
+  value: unknown,
+): asserts value is readonly DataInput[] {
+  try {
+    validateDataInputs(value);
+  } catch {
+    throw Error('Invalid dataProviders indicatorInputs');
+  }
+  if (value.some((input) => input.mode !== 'observe'))
+    throw Error('dataProviders indicatorInputs must use observe mode');
+}
+
 export function defineConfig(...configs: TradejsConfig[]): TradejsConfig {
+  const indicatorInputs = configs.flatMap((c) => c.indicatorInputs ?? []);
+  validateIndicatorInputs(indicatorInputs);
   const dataProviders = Array.from(
     new Set(configs.flatMap((c) => normalizeProviderNames(c.dataProviders))),
   );
@@ -186,6 +203,7 @@ export function defineConfig(...configs: TradejsConfig[]): TradejsConfig {
   )?.dataProviderScope;
   const runtime = configs.findLast((config) => config.runtime)?.runtime;
   return {
+    ...(indicatorInputs.length ? { indicatorInputs } : {}),
     ...(dataProviders.length ? { dataProviders } : {}),
     ...(dataProviderScope !== undefined ? { dataProviderScope } : {}),
     strategies: mergePluginSpecifiers(...configs.map((cfg) => cfg.strategies)),

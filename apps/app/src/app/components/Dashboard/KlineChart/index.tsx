@@ -346,7 +346,17 @@ export const KlineChart = ({
     enabled: historyReady && signalReady,
     signal: dashboardSignal.signal,
   });
-  usePluginIndicators(chart, indicators, indicatorRenderers, data);
+  const providerDescription = usePluginIndicators(
+    chart,
+    indicators,
+    indicatorRenderers,
+    data,
+    {
+      ...filters,
+      backtestStrategy:
+        filters.backtestStrategy ?? primary.strategyName ?? null,
+    },
+  );
 
   const screenshotReady = signalId
     ? historyReady && signalReady && signalFiguresReady && tradeSetupReady
@@ -359,6 +369,7 @@ export const KlineChart = ({
         style={interactive ? { position: 'absolute', inset: 0 } : undefined}
         role="img"
         aria-label={`${filters.symbol} price chart`}
+        aria-description={providerDescription}
         data-testid="market-chart"
         data-chart-ready={historyReady ? 'true' : 'false'}
         data-signal-status={dashboardSignal.status}

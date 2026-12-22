@@ -9,18 +9,21 @@ import type {
 } from '@tradejs/types';
 import { projectAiFeatures } from '@tradejs/core/aiFeatures';
 import {
+  defineConfig,
   validateDataInputs,
   validateDataProviderPlugin,
 } from '@tradejs/core/config';
 import * as db from '@tradejs/infra/dataProviders';
 import {
   loadDataProviders,
+  getProviderPackages,
   providerScope,
   createDataPlan,
   resolveDataFrame,
   resolveDataInputs,
   collectProvider,
   providerCoverage,
+  readIndicatorSeries,
 } from '../dataProviders';
 import {
   selectProviderRows,
@@ -146,6 +149,89 @@ const coverage = {
   provenance: 'verified' as const,
   proof: 'test',
 };
+it('isolates chart inputs from strategy modes and rejects duplicate datasets', () => {
+  const indicatorInputs = [{ ...input, mode: 'observe' as const }];
+  expect(defineConfig({ indicatorInputs }).indicatorInputs).toEqual(
+    indicatorInputs,
+  );
+  expect(() => defineConfig({ indicatorInputs }, { indicatorInputs })).toThrow(
+    'indicatorInputs',
+  );
+  expect(() => defineConfig({ indicatorInputs: [input] })).toThrow('observe');
+});
+
+it('projects only closed candles, pins saved inputs and keeps zero distinct from a missing point', async () => {
+  const root = project();
+  const candle = 60000;
+  const end = 2 * candle;
+  const cfg = defineConfig({
+    dataProviders: ['plugin-demo'],
+    indicatorInputs: [{ ...input, mode: 'observe' }],
+  });
+  fs.writeFileSync(
+    path.join(root, 'tradejs.config.ts'),
+    'export default ' + JSON.stringify(cfg),
+  );
+  const pinned = await snapshot(root);
+  const pin = jest.spyOn(db, 'pinProviderSnapshot').mockResolvedValue(pinned);
+  const read = jest.spyOn(db, 'readProviderArchive').mockResolvedValue({
+    coverage: [{ ...coverage, from: end - 100, to: end, availableAt: end }],
+    rows: [
+      { ...row(end, 1, 0), kind: 'tick', eventAt: end, sequence: 'a' },
+      { ...row(end + 1, 2, 7), kind: 'tick', eventAt: end, sequence: 'a' },
+    ],
+  });
+  const query = {
+    root,
+    source: {
+      dataset: input.dataset,
+      titleParams: [],
+      metrics: [{ key: 'usd', label: 'USD', unit: '' }],
+    },
+    symbol: 'BTCUSDT',
+    interval: '1' as const,
+    timestamps: [0, candle, Date.now()],
+  };
+  const live = await readIndicatorSeries(query);
+  expect(live?.points[0].values.usd).toBeNull();
+  expect(live?.points[candle].values.usd).toBe(0);
+  expect(Object.keys(live!.points)).toHaveLength(2);
+  expect(read).toHaveBeenCalledTimes(1);
+  fs.writeFileSync(
+    path.join(root, 'node_modules/plugin-demo/package.json'),
+    JSON.stringify({ name: 'plugin-demo', version: '1.0.0' }),
+  );
+  const saved = {
+    inputs: [{ ...input, params: { offset: 1 } }],
+    snapshot: pinned,
+    packages: await getProviderPackages(root, [input]),
+  };
+  expect(saved.packages[input.dataset]).toEqual({
+    name: 'plugin-demo',
+    version: '1.0.0',
+  });
+  await expect(
+    readIndicatorSeries({
+      ...query,
+      saved: {
+        ...saved,
+        packages: {
+          [input.dataset]: { name: 'plugin-demo', version: '0.9.0' },
+        },
+      },
+    }),
+  ).rejects.toThrow('package mismatch');
+  expect(
+    (await readIndicatorSeries({ ...query, saved }))?.points[candle].values.usd,
+  ).toBe(1);
+  expect(pin).toHaveBeenLastCalledWith(pinned.scope, pinned);
+  expect(await readIndicatorSeries({ ...query, saved: null })).toBeNull();
+  expect(
+    await readIndicatorSeries({ ...query, saved: { ...saved, inputs: [] } }),
+  ).toBeNull();
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
 it('isolates package resolution by project and rejects incompatible declarations before use', async () => {
   const root = project(),
     other = project(5);

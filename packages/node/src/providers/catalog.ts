@@ -7,6 +7,7 @@ import {
 } from '@tradejs/core/config';
 import { validateAiFeatureDefinitions } from '@tradejs/core/aiFeatures';
 import { providerHash } from '@tradejs/infra/dataProviders';
+import { readInstalledPackageMetadata } from '../installedPackage';
 import type { DataInput, DataSet, StrategyManifest } from '@tradejs/types';
 import {
   getTradejsProjectCwd,
@@ -66,6 +67,25 @@ export async function providerScope(root: string) {
   const cwd = getTradejsProjectCwd(root);
   const config = await loadTradejsConfig(cwd);
   return providerHash({ project: config.dataProviderScope ?? cwd });
+}
+
+export async function getProviderPackages(
+  root: string,
+  inputs: readonly DataInput[],
+) {
+  const catalog = await loadDataProviders(root);
+  const result: Record<string, { name: string; version: string }> = {};
+  for (const { dataset } of inputs) {
+    const entry = catalog.get(dataset);
+    if (!entry) throw Error('Unknown provider dataset ' + dataset);
+    const { version } = await readInstalledPackageMetadata({
+      projectRoot: getTradejsProjectCwd(root),
+      packageName: entry.packageName,
+      projectPackage: false,
+    });
+    result[dataset] = { name: entry.packageName, version };
+  }
+  return result;
 }
 
 export interface ResolvedDataInput {

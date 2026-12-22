@@ -263,6 +263,8 @@ const getPluginRegistrySnapshot = async (): Promise<PluginRegistrySnapshot> => {
     global.__tradejsPluginRegistrySnapshotPromise__ = (async () => {
       await ensureIndicatorPluginsLoaded(projectRoot);
       const pluginKeys = getRegisteredIndicatorEntries(projectRoot)
+        // Archive series have their own snapshot and never belong in the OHLC cache.
+        .filter((entry) => !entry.renderer?.provider)
         .map((entry) => entry.historyKey || entry.indicator.id)
         .sort();
 
