@@ -3,7 +3,10 @@ import type {
   InstrumentDescriptor,
   RuntimeTradeRecord,
 } from '@tradejs/types';
-import { prepareClosedMarkets } from '../lib/signals/closedMarket';
+import {
+  isPartialMarket,
+  prepareClosedMarkets,
+} from '../lib/signals/closedMarket';
 
 const intervalMs = 900000;
 const closedAt = intervalMs * 120;
@@ -185,4 +188,18 @@ it('isolates malformed, stale and failed screens without suppressing a different
     expect(markets.get('Rotation')!.size).toBe(0);
   }
   expect(cycle.onError).toHaveBeenCalledTimes(6);
+});
+
+it('allows the production daemon full chunk but never ranks a filtered market', () => {
+  expect(isPartialMarket({})).toBe(false);
+  expect(isPartialMarket({ chunk: '1/1' })).toBe(false);
+  for (const opts of [
+    { chunk: '1/2' },
+    { chunk: '2/2' },
+    { chunk: '1/1', tickersLimit: 500 },
+    { tickers: 'AUSDT' },
+    { exclude: 'AUSDT' },
+  ])
+    expect(isPartialMarket(opts)).toBe(true);
+  expect(isPartialMarket({ chunk: '1/1' }, ['AUSDT'])).toBe(true);
 });

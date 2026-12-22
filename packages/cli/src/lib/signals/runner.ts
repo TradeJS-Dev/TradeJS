@@ -85,7 +85,7 @@ import {
 } from './runtimeLifecycle';
 import { getSignalsHeartbeatStatus, runSignalsDaemon } from './daemon';
 import { createSignalsKlineFeed, type SignalsKlineFeed } from './klineFeed';
-import { prepareClosedMarkets } from './closedMarket';
+import { isPartialMarket, prepareClosedMarkets } from './closedMarket';
 import { createSignalsTickerEvaluator } from './tickerEvaluator';
 import {
   buildConfiguredSignalsScopes,
@@ -465,13 +465,7 @@ export const createSignalsRunner = (
           !portfolioEntry &&
           (!selectedStrategyNames || selectedStrategyNames.has(strategyName)),
       );
-      const partialMarket = Boolean(
-        config.tickers ||
-          config.exclude ||
-          config.chunk ||
-          config.tickersLimit ||
-          deployment?.tickers?.length,
-      );
+      const partialMarket = isPartialMarket(config, deployment?.tickers);
       const selectors = partialMarket
         ? []
         : runtimeStrategies.flatMap((strategy) =>

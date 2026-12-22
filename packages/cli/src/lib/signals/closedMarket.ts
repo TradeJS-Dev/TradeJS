@@ -11,6 +11,22 @@ import type {
 import { isActiveTradeInScope } from './configuredScopes';
 import type { StrategyRuntimeConfig } from './runtimeStrategies';
 
+// Production passes --chunk 1/1 explicitly. Only a genuine subset breaks ranks.
+export const isPartialMarket = (
+  options: Pick<
+    import('./runner').SignalsRunnerConfig,
+    'tickers' | 'exclude' | 'chunk' | 'tickersLimit'
+  >,
+  deploymentTickers?: readonly string[],
+) =>
+  Boolean(
+    options.tickers ||
+      options.exclude ||
+      (options.chunk && options.chunk !== '1/1') ||
+      options.tickersLimit ||
+      deploymentTickers?.length,
+  );
+
 export type ClosedMarkets = Map<string, Map<string, ClosedMarketDecision>>;
 
 interface MarketCycle {
