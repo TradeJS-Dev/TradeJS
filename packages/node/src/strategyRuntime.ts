@@ -190,6 +190,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
     backtestHistory,
     sharedStrategyStateKey,
     selectReplayEntry,
+    closedMarket,
     portfolioShadow,
     portfolioLive,
     onRuntimeClose,
@@ -830,6 +831,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
     });
 
     const core = await createCore({
+      ...(closedMarket ? { closedMarket } : {}),
       config: strategyConfig,
       data,
       strategyApi,

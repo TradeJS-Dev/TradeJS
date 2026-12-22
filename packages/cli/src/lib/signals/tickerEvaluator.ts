@@ -36,6 +36,7 @@ export type SignalsCycleContext = {
   primaryEthClosedData: CandleData;
   primaryEthByTimestamp: ReadonlyMap<number, CandleData[number]>;
   runtimeStrategies: StrategyRuntimeConfig[];
+  closedMarkets?: import('./closedMarket').ClosedMarkets;
   matchesStrategySymbol?: (
     strategy: StrategyRuntimeConfig,
     symbol: string,
@@ -156,6 +157,15 @@ export const createSignalsTickerEvaluator =
         sourceStrategyConfig,
         strategyConfig,
       } = runtimeStrategy;
+      const closedMarket = context.closedMarkets
+        ?.get(strategyName)
+        ?.get(symbol);
+      if (
+        runtimeStrategy.closedMarket &&
+        (!closedMarket ||
+          closedMarket.closedAt !== lastCandle.timestamp + intervalMs)
+      )
+        continue;
       const runtimeIdentity = strategyRevision;
       const runtimeConfig = buildRuntimeModeStrategyConfig({
         strategyConfig,
@@ -207,6 +217,7 @@ export const createSignalsTickerEvaluator =
             onRuntimeClose,
           }) =>
             strategyCreator({
+              ...(closedMarket ? { closedMarket } : {}),
               userName,
               connectorName,
               runtimeConfigId: runtimeIdentity,

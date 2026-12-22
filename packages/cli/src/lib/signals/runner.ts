@@ -85,6 +85,7 @@ import {
 } from './runtimeLifecycle';
 import { getSignalsHeartbeatStatus, runSignalsDaemon } from './daemon';
 import { createSignalsKlineFeed, type SignalsKlineFeed } from './klineFeed';
+import { prepareClosedMarkets } from './closedMarket';
 import { createSignalsTickerEvaluator } from './tickerEvaluator';
 import {
   buildConfiguredSignalsScopes,
@@ -445,7 +446,40 @@ export const createSignalsRunner = (
             })
           : getTickers(...baseArgs);
       });
-      const tickers = config.tickers
+      const configuredRuntimeStrategies =
+        config.updateOnly || config.showTickersList
+          ? []
+          : await loadRuntimeStrategies({
+              userName: config.userName,
+              projectRoot,
+              deploymentId: deployment?.id ?? '',
+              universe,
+              accountId,
+              interval,
+            });
+      const selectedStrategyNames = strategyNames?.length
+        ? new Set(strategyNames)
+        : null;
+      const runtimeStrategies = configuredRuntimeStrategies.filter(
+        ({ strategyName, portfolioEntry }) =>
+          !portfolioEntry &&
+          (!selectedStrategyNames || selectedStrategyNames.has(strategyName)),
+      );
+      const partialMarket = Boolean(
+        config.tickers ||
+          config.exclude ||
+          config.chunk ||
+          config.tickersLimit ||
+          deployment?.tickers?.length,
+      );
+      const selectors = partialMarket
+        ? []
+        : runtimeStrategies.flatMap((strategy) =>
+            strategy.enabled && !strategy.selection && strategy.closedMarket
+              ? [strategy.closedMarket]
+              : [],
+          );
+      const standardTickers = config.tickers
         ? loadedTickers
         : [...new Set([...loadedTickers, ...selectedActiveSymbols])];
       if (
@@ -460,9 +494,22 @@ export const createSignalsRunner = (
           ? await marketConnector.listInstruments({
               universe,
               assetClasses: deployment?.assetClasses,
-              symbols: tickers,
+              symbols: selectors.length ? undefined : standardTickers,
             })
           : [];
+      const standardSymbols = new Set(standardTickers);
+      const tickers = selectors.length
+        ? [
+            ...new Set([
+              ...standardTickers,
+              ...instruments
+                .filter((instrument) =>
+                  selectors.some((selector) => selector.includes(instrument)),
+                )
+                .map((instrument) => instrument.symbol),
+            ]),
+          ]
+        : standardTickers;
       const instrumentsBySymbol = new Map(
         instruments.map((instrument) => [instrument.symbol, instrument]),
       );
@@ -604,22 +651,6 @@ export const createSignalsRunner = (
         primaryEthClosedData.map((candle) => [candle.timestamp, candle]),
       );
 
-      const configuredRuntimeStrategies = await loadRuntimeStrategies({
-        userName: config.userName,
-        projectRoot,
-        deploymentId: deployment?.id ?? '',
-        universe,
-        accountId,
-        interval,
-      });
-      const selectedStrategyNames = strategyNames?.length
-        ? new Set(strategyNames)
-        : null;
-      const runtimeStrategies = configuredRuntimeStrategies.filter(
-        ({ strategyName, portfolioEntry }) =>
-          !portfolioEntry &&
-          (!selectedStrategyNames || selectedStrategyNames.has(strategyName)),
-      );
       if (!runtimeStrategies.length) {
         lifecycle.clear();
         logger.warn(
@@ -628,13 +659,19 @@ export const createSignalsRunner = (
         );
         return;
       }
-      const matchesStrategySymbol = createConfiguredStrategySymbolMatcher({
+      const matchesScope = createConfiguredStrategySymbolMatcher({
         trades: runtimeActiveTrades,
         deploymentId: deployment?.id ?? '',
         universe,
         accountId,
         interval,
       });
+      const matchesStrategySymbol = (
+        strategy: StrategyRuntimeConfig,
+        symbol: string,
+      ) =>
+        (standardSymbols.has(symbol) || Boolean(strategy.closedMarket)) &&
+        matchesScope(strategy, symbol);
       lifecycle.retain(
         new Set(
           tickers.flatMap((symbol) =>
@@ -701,6 +738,22 @@ export const createSignalsRunner = (
       logger.info(chalk.yellow(`tickers: ${tickers.length}`));
       const signalsParallel = resolvePositiveInteger(config.parallel, 4);
       logger.info(chalk.yellow(`signal workers: ${signalsParallel}`));
+      const closedMarkets = await prepareClosedMarkets({
+        strategies: runtimeStrategies,
+        instruments: instrumentsBySymbol,
+        trades: runtimeActiveTrades,
+        deploymentId: deployment?.id ?? '',
+        accountId,
+        universe,
+        interval,
+        intervalMs,
+        closedAt: Math.floor(currentTimestamp / intervalMs) * intervalMs,
+        partial: partialMarket,
+        concurrency: signalsParallel,
+        load: (options) => marketConnector.kline(options),
+        onError: (name, reason) =>
+          logger.error('Closed market unavailable for %s: %s', name, reason),
+      });
       const evaluateTicker = createSignalsTickerEvaluator({
         userName: config.userName,
         makeOrders: config.makeOrders,
@@ -714,6 +767,7 @@ export const createSignalsRunner = (
           primaryEthByTimestamp,
           runtimeStrategies,
           matchesStrategySymbol,
+          closedMarkets,
           strategyStats,
           runtimeCloseNotifications,
           lifecycle,

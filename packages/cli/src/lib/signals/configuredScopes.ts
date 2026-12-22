@@ -26,7 +26,7 @@ const sorted = (values: readonly string[] | undefined) =>
 
 const normalizeSymbol = (value: string) => value.trim().toUpperCase();
 
-const isActiveTradeInScope = ({
+export const isActiveTradeInScope = ({
   trade,
   deploymentId,
   universe,

@@ -60,6 +60,7 @@ export interface ResolvedRuntimeStrategy {
   runtimePackageVersion: string;
   strategyCreator: StrategyCreator;
   portfolioEntry?: PortfolioStrategyEntry;
+  closedMarket?: import('@tradejs/types').ClosedMarketSelector;
   sourceStrategyConfig: StrategyConfig;
   strategyConfig: StrategyConfig;
   selection?: RuntimeStrategySelection;
@@ -81,6 +82,7 @@ interface ResolvedStrategyComposition {
   runtimePackageVersion: string;
   strategyCreator: StrategyCreator;
   portfolioEntry?: PortfolioStrategyEntry;
+  closedMarket?: import('@tradejs/types').ClosedMarketSelector;
   sourceStrategyConfig: StrategyConfig;
   strategyConfig: StrategyConfig;
   selection?: RuntimeStrategySelection;
@@ -751,6 +753,9 @@ const resolveStrategyComposition = async ({
     strategyDependencyVersions,
     runtimePackageVersion,
     strategyCreator,
+    ...(strategyEntry.manifest?.closedMarket
+      ? { closedMarket: strategyEntry.manifest.closedMarket }
+      : {}),
     ...(strategyEntry.kind === 'portfolio'
       ? { portfolioEntry: strategyEntry }
       : {}),

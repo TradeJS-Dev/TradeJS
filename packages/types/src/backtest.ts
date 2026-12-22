@@ -166,6 +166,7 @@ export interface BacktestHistoryStorage {
 }
 
 export interface StrategyCreatorParams {
+  closedMarket?: import('./strategyAdapters').ClosedMarketDecision;
   dataRun?: import('./dataProviders').DataRun;
   userName: string;
   connectorName: string;

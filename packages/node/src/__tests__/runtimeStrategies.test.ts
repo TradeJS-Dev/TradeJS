@@ -417,7 +417,14 @@ describe('Git-owned runtime strategy resolver', () => {
         throw new Error('not found');
       }),
     }));
+    const closedMarket = {
+      lookbackBars: 12,
+      everyBars: 4,
+      includes: () => true,
+      select: async () => null,
+    };
     const getStrategyEntry = jest.fn(async () => ({
+      manifest: { name: 'DoubleTap', closedMarket },
       parseConfig: (config: Record<string, unknown>) => config,
     }));
     const getStrategyCreator = jest.fn(async () => jest.fn());
@@ -443,6 +450,7 @@ describe('Git-owned runtime strategy resolver', () => {
       strategyPackageVersion: '3.2.1',
       generation: 'candidate',
     });
+    expect(resolved.closedMarket).toBe(closedMarket);
     expect(getStrategyEntry).toHaveBeenCalledWith(
       'DoubleTap',
       '/project',

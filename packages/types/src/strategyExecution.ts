@@ -338,6 +338,7 @@ export interface CreateStrategyCoreParams<
 > {
   config: TConfig;
   data: KlineChartData;
+  closedMarket?: import('./strategyAdapters').ClosedMarketDecision;
   strategyApi: StrategyAPI<
     TIndicatorsState extends StrategyIndicatorsState<any, infer TSnapshot>
       ? TSnapshot

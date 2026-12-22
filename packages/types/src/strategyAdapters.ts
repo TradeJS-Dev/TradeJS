@@ -276,7 +276,39 @@ export type StrategyMarketContextSource =
   | 'hyperliquidWhales'
   | 'news';
 
+/** Optional cross-sectional entry screening for ordinary signal strategies.
+ * The host supplies only closed candles, in ascending timestamp order.
+ * No selection is supplied on a partial CLI run or while a trade is active.
+ */
+export interface ClosedMarketSelector {
+  includes(instrument: import('./market').InstrumentDescriptor): boolean;
+  lookbackBars: number;
+  everyBars: number;
+  select(input: {
+    closedAt: number;
+    intervalMs: number;
+    rows: readonly {
+      instrument: import('./market').InstrumentDescriptor;
+      candles: readonly import('./trade').Candle[];
+    }[];
+  }): Promise<{
+    symbol: string;
+    features: Readonly<Record<string, number>>;
+  } | null>;
+}
+
+export type ClosedMarketDecision = { closedAt: number; symbol: string } & (
+  | { kind: 'selected'; features: Readonly<Record<string, number>> }
+  | {
+      kind: 'active';
+      direction: import('./trade').Direction;
+      signalTimestamp: number | null;
+      entryTimestamp: number;
+    }
+);
+
 export interface StrategyManifest {
+  closedMarket?: ClosedMarketSelector;
   aiFeatures?: readonly import('./aiFeatures').AiFeatureDefinition[];
   name: string;
   contextRequirements?: {
