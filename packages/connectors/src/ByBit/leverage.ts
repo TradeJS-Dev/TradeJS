@@ -5,7 +5,11 @@ import { getSymbolMeta } from './utils';
 
 type Client = Pick<
   RestClientV5,
-  'getPositionInfo' | 'getRiskLimit' | 'getActiveOrders' | 'setLeverage'
+  | 'getPositionInfo'
+  | 'getRiskLimit'
+  | 'getActiveOrders'
+  | 'setLeverage'
+  | 'getFuturesLeverage'
 >;
 
 const CATEGORY = 'linear' as const;
@@ -184,27 +188,87 @@ const normalizeLeverage = (
 
 type LeverageCheck = NonNullable<Signal['orderLeverageCheck']>;
 
+const readFuturesLeverage = async (
+  client: Client,
+  symbol: string,
+): Promise<NonNullable<LeverageCheck['futuresLeverage']>> => {
+  try {
+    const response = await client.getFuturesLeverage({
+      category: CATEGORY,
+      symbol,
+    });
+    const retCode = Number.isSafeInteger(response?.retCode)
+      ? response.retCode
+      : null;
+    const result = response?.result;
+    const row =
+      Array.isArray(result?.list) && result.list.length === 1
+        ? result.list[0]
+        : undefined;
+    if (
+      retCode !== 0 ||
+      result?.category !== CATEGORY ||
+      ('nextPageCursor' in result && !!result.nextPageCursor) ||
+      row?.symbol !== symbol ||
+      row.positionIdx !== 0 ||
+      typeof row.leverage !== 'string' ||
+      !/^\d+(?:\.\d+)?$/.test(row.leverage)
+    )
+      return { retCode, leverage: null };
+    return { retCode, leverage: parsePositive(row.leverage) };
+  } catch {
+    return { retCode: null, leverage: null };
+  }
+};
+
 // Allow for a stale snapshot after setLeverage. Only retry complete, valid reads.
 const confirmLeverage = async (
   client: Client,
   symbol: string,
-  target: number,
-  onMismatch: (readings: LeverageCheck['readings']) => void,
+  check: LeverageCheck,
+  initialPositions: readonly PositionV5[],
+  onCheck?: (check: LeverageCheck) => void,
 ) => {
-  const readings: LeverageCheck['readings'] = [];
+  const { target, readings } = check;
+  let flat = initialPositions.every((row) => row.size === '0');
   try {
     for (const waitMs of CONFIRM_DELAYS_MS) {
       if (waitMs) await delay(waitMs);
       const { rows, pageSizes } = await loadPositions(client, symbol);
+      flat = flat && rows.every((row) => row.size === '0');
       const leverage = rows.map((row) => parsePositive(row.leverage));
       const confirmed = leverage.every((value) => value === target);
       if (!confirmed || readings.length) readings.push({ pageSizes, leverage });
       if (confirmed) return;
       if (leverage.includes(null)) break;
     }
+    // A symbol query may repeat the previous setting on a cursor page.
+    // Require the target on every first page and an independent one-way read.
+    if (readings.some(({ pageSizes }) => pageSizes.length > 1)) {
+      check.positionsFlat = flat;
+    }
+    const previous = readings[0]?.leverage[1];
+    if (
+      flat &&
+      previous != null &&
+      previous !== target &&
+      check.before.includes(previous) &&
+      readings.length === CONFIRM_DELAYS_MS.length &&
+      readings.every(
+        ({ pageSizes, leverage }) =>
+          pageSizes.length === 2 &&
+          pageSizes[0] === 1 &&
+          pageSizes[1] === 1 &&
+          leverage[0] === target &&
+          leverage[1] === previous,
+      )
+    ) {
+      check.futuresLeverage = await readFuturesLeverage(client, symbol);
+      if (check.futuresLeverage.leverage === target) return;
+    }
     throw new Error('BYBIT_LEVERAGE_NOT_CONFIRMED');
   } finally {
-    if (readings.length) onMismatch(readings);
+    if (readings.length) onCheck?.(check);
   }
 };
 
@@ -285,15 +349,19 @@ export const prepareBybitLeverage = async ({
         `BYBIT_SET_LEVERAGE_${response.retCode ?? 'INVALID_RESPONSE'}`,
       );
     }
-    await confirmLeverage(client, symbol, effective, (readings) => {
-      onCheck?.({
+    await confirmLeverage(
+      client,
+      symbol,
+      {
         requested,
         target: effective,
         setRetCode: response.retCode,
         before: positions.map((row) => Number(row.leverage)),
-        readings,
-      });
-    });
+        readings: [],
+      },
+      positions,
+      onCheck,
+    );
     return {
       requested,
       effective,

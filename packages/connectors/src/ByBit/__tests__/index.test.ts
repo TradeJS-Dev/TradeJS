@@ -1499,6 +1499,90 @@ describe('ByBitConnectorCreator', () => {
     },
   );
 
+  it.each([
+    { setting: '20', admitted: true },
+    { setting: '10', admitted: false },
+  ])(
+    'checks the KATUSDT split pages against the symbol setting ($setting) before submission',
+    async ({ setting, admitted }) => {
+      const symbol = 'KATUSDT';
+      const api = createLeverageApi(symbol);
+      const page = (leverage: string, nextPageCursor = '') => ({
+        retCode: 0,
+        result: {
+          list: [{ symbol, positionIdx: 0, size: '0', leverage }],
+          nextPageCursor,
+        },
+      });
+      const getPositionInfo = jest
+        .fn(async ({ cursor }: { cursor?: string }) =>
+          cursor ? page('10') : page('20', 'next'),
+        )
+        .mockResolvedValueOnce(page('10'));
+      const getFuturesLeverage = jest.fn(async () => ({
+        retCode: 0,
+        result: {
+          category: 'linear',
+          list: [{ symbol, positionIdx: 0, leverage: setting }],
+        },
+      }));
+      const submitOrder = jest.fn(async () => ({ retCode: 0 }));
+      mockedGetClient.mockResolvedValue(
+        Object.assign(new RestClientV5(), api, {
+          getPositionInfo,
+          getFuturesLeverage,
+          submitOrder,
+        }),
+      );
+      mockedGetSymbolMeta.mockResolvedValue({
+        maxMarketOrderQty: 1000000,
+        minLeverage: 1,
+        maxLeverage: 20,
+        leverageStep: 0.01,
+        tickSize: 0.000001,
+        qtyStep: 1,
+        minOrderQty: 1,
+        pricePrecision: 6,
+        qtyPrecision: 0,
+      });
+      const connector = await ByBitConnectorCreator({ userName: 'alice' });
+      const signal = {} as Signal;
+      const beforeSubmit = jest.fn(async () => {
+        expect(signal.orderLeverage).toMatchObject({ effective: 20 });
+      });
+      await expect(
+        connector.placeOrder({
+          symbol,
+          price: 0.002379,
+          qty: 10740,
+          direction: 'SHORT',
+          leverage: 20,
+          timestamp: 1,
+          signal,
+          beforeSubmit,
+        }),
+      ).resolves.toBe(admitted);
+      expect(api.setLeverage).toHaveBeenCalledTimes(1);
+      expect(getFuturesLeverage).toHaveBeenCalledTimes(1);
+      expect(getFuturesLeverage).toHaveBeenCalledWith({
+        category: 'linear',
+        symbol,
+      });
+      expect(signal.orderLeverageCheck).toMatchObject({
+        before: [10],
+        readings: Array(3).fill({ pageSizes: [1, 1], leverage: [20, 10] }),
+        positionsFlat: true,
+        futuresLeverage: { retCode: 0, leverage: Number(setting) },
+      });
+      expect(beforeSubmit).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      expect(submitOrder).toHaveBeenCalledTimes(admitted ? 1 : 0);
+      if (!admitted) {
+        expect(signal.orderLeverage).toBeUndefined();
+        expect(signal.orderFailureReason).toBe('BYBIT_LEVERAGE_NOT_CONFIRMED');
+      }
+    },
+  );
+
   it.each([0, 110043, 110036, 110086])(
     'only submits an entry with confirmed leverage (response %s)',
     async (code) => {

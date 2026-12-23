@@ -20,7 +20,12 @@ const fixture = () => {
     { id: 2, symbol: 'BTCUSDT', riskLimitValue: '10000', maxLeverage: '10' },
   ];
   const filter = { minLeverage: '1', maxLeverage: '100', leverageStep: '0.01' };
+  const setting = { symbol: position.symbol, positionIdx: 0, leverage: '20' };
   const api = {
+    getFuturesLeverage: jest.fn(async () => ({
+      retCode: 0,
+      result: { category: 'linear', list: [setting] },
+    })),
     getInstrumentsInfo: jest.fn(async () => ({
       retCode: 0,
       result: {
@@ -76,7 +81,35 @@ const fixture = () => {
       price: 100,
       onCheck,
     });
-  return { api, prepare, filter, position, tiers, onCheck };
+  return { api, prepare, filter, position, tiers, onCheck, setting };
+};
+
+const splitPages = (
+  { api, position }: ReturnType<typeof fixture>,
+  { first = '20', second = '10', size = '0', retCode = 0 } = {},
+) => {
+  api.setLeverage.mockImplementationOnce(async () => {
+    for (let i = 0; i < 3; i += 1) {
+      api.getPositionInfo
+        .mockResolvedValueOnce({
+          retCode: 0,
+          result: {
+            list: [{ ...position, size: '0', leverage: first }],
+            nextPageCursor: 'next',
+          },
+        })
+        .mockResolvedValueOnce({
+          retCode: 0,
+          result: {
+            list: [
+              { ...position, size: i === 1 ? size : '0', leverage: second },
+            ],
+            nextPageCursor: '',
+          },
+        });
+    }
+    return { retCode };
+  });
 };
 
 describe('Bybit leverage preparation', () => {
@@ -104,6 +137,7 @@ describe('Bybit leverage preparation', () => {
         buyLeverage: String(effective),
         sellLeverage: String(effective),
       });
+      expect(api.getFuturesLeverage).not.toHaveBeenCalled();
     },
   );
 
@@ -235,27 +269,11 @@ describe('Bybit leverage preparation', () => {
     );
   });
 
-  it('restarts each read at page one and rejects a conflicting later page', async () => {
-    const { prepare, api, position, onCheck } = fixture();
-    const first = {
-      retCode: 0,
-      result: {
-        list: [{ ...position, leverage: '20' }],
-        nextPageCursor: 'next',
-      },
-    };
-    const second = {
-      retCode: 0,
-      result: { list: [{ ...position, leverage: '10' }], nextPageCursor: '' },
-    };
-    api.setLeverage.mockImplementationOnce(async () => {
-      for (let i = 0; i < 3; i += 1) {
-        api.getPositionInfo
-          .mockResolvedValueOnce(first)
-          .mockResolvedValueOnce(second);
-      }
-      return { retCode: 0 };
-    });
+  it('restarts each read at page one and rejects a conflict without independent confirmation', async () => {
+    const f = fixture();
+    const { prepare, api, position, onCheck } = f;
+    splitPages(f);
+    api.getFuturesLeverage.mockRejectedValueOnce(new Error('timeout'));
     await expect(prepare()).rejects.toThrow('BYBIT_LEVERAGE_NOT_CONFIRMED');
     expect(api.setLeverage).toHaveBeenCalledTimes(1);
     expect(api.getPositionInfo).toHaveBeenCalledTimes(7);
@@ -268,9 +286,83 @@ describe('Bybit leverage preparation', () => {
     expect(onCheck).toHaveBeenCalledWith(
       expect.objectContaining({
         readings: Array(3).fill({ pageSizes: [1, 1], leverage: [20, 10] }),
+        futuresLeverage: { retCode: null, leverage: null },
       }),
     );
   });
+
+  it('confirms the capped setting after a not-modified response', async () => {
+    const f = fixture();
+    f.filter.maxLeverage = '12.5';
+    f.setting.leverage = '12.50';
+    splitPages(f, { first: '12.5', retCode: 110043 });
+    await expect(f.prepare()).resolves.toMatchObject({
+      requested: 20,
+      effective: 12.5,
+      reductionReason: 'instrument_limit',
+    });
+    expect(f.api.getFuturesLeverage).toHaveBeenCalledTimes(1);
+    expect(f.api.setLeverage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: 'open before the update', beforeSize: '1' },
+    { name: 'open on the middle read only', size: '1' },
+    { name: 'unknown position size', size: '' },
+    { name: 'wrong first page', first: '10', second: '20' },
+    { name: 'unrecognized second value', second: '5' },
+  ])(
+    'does not override position data when $name',
+    async ({ beforeSize, ...pages }) => {
+      const f = fixture();
+      f.position.size = beforeSize ?? '0';
+      splitPages(f, pages);
+      await expect(f.prepare()).rejects.toThrow('BYBIT_LEVERAGE_NOT_CONFIRMED');
+      expect(f.api.getFuturesLeverage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { name: 'API rejection', retCode: 10001 },
+    { name: 'wrong category', category: 'inverse' },
+    { name: 'incomplete response', nextPageCursor: 'next' },
+    { name: 'wrong instrument', symbol: 'ETHUSDT' },
+    { name: 'hedged position', positionIdx: 2 },
+    { name: 'no rows', count: 0 },
+    { name: 'duplicate rows', count: 2 },
+    { name: 'unavailable setting', leverage: '' },
+    { name: 'invalid number', leverage: '0x14' },
+  ])(
+    'blocks a split result with $name in symbol-info',
+    async ({
+      retCode = 0,
+      category = 'linear',
+      count = 1,
+      nextPageCursor,
+      name: _name,
+      ...overrides
+    }) => {
+      const f = fixture();
+      splitPages(f);
+      f.api.getFuturesLeverage.mockResolvedValueOnce({
+        retCode,
+        result: {
+          category,
+          ...(nextPageCursor ? { nextPageCursor } : {}),
+          list: Array.from({ length: count }, () => ({
+            ...f.setting,
+            ...overrides,
+          })),
+        },
+      });
+      await expect(f.prepare()).rejects.toThrow('BYBIT_LEVERAGE_NOT_CONFIRMED');
+      expect(f.onCheck).toHaveBeenCalledWith(
+        expect.objectContaining({
+          futuresLeverage: { retCode, leverage: null },
+        }),
+      );
+    },
+  );
 
   it('stops on an exchange error during confirmation without another write or read', async () => {
     const { prepare, api, position } = fixture();

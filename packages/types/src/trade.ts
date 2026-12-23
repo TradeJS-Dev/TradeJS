@@ -932,6 +932,10 @@ export interface Signal {
     before: number[];
     /** One full query per reading, with row counts per page. Null means invalid leverage. */
     readings: { pageSizes: number[]; leverage: (number | null)[] }[];
+    /** For conflicting pages, true only if all observed position sizes were zero. */
+    positionsFlat?: boolean;
+    /** Independent symbol read for conflicting empty position pages. Null means unavailable. */
+    futuresLeverage?: { retCode: number | null; leverage: number | null };
   };
   orderQty?: number;
   orderValue?: number;
