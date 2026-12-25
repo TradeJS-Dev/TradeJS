@@ -199,3 +199,65 @@ it('restores a deferred offer on the next closed candle and uses the current quo
   expect(options.onOrderSignal).toHaveBeenCalledTimes(1);
   expect(options.onOrderSignal).toHaveBeenCalledWith(confirmed);
 });
+it('forwards a reduced soft entry once with confirmed capacity and market context', async () => {
+  const { options, offer, submit, load } = fixture();
+  offer.candidate.gate.approved = false;
+  offer.candidate.gate.reason = 'AI_QUALITY_BELOW_MIN (3 < 5)';
+  offer.candidate.recoverable = true;
+  const capacity = { occupied: ['A'], available: 4 };
+  const input = {
+    ...options,
+    load: async () => ({
+      ...(await load()),
+      breadthPct: 35,
+      capacity: async () => capacity,
+    }),
+    entry: {
+      ...options.entry,
+      selectEntries: (batch: import('@tradejs/types').PortfolioEntryBatch) => {
+        expect(batch.capacity).toEqual(capacity);
+        expect(batch.breadthPct).toBe(35);
+        return {
+          ranked: ['signal'],
+          pending: [],
+          reductions: [{ candidateId: 'signal', fraction: 0.3 }],
+        };
+      },
+    },
+  };
+  await runPortfolioLiveCycle(input);
+  await runPortfolioLiveCycle(input);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledWith(
+    expect.objectContaining({ fraction: 0.3 }),
+    undefined,
+    options.onOrderSignal,
+  );
+});
+it.each([1, 0, NaN, Infinity, -1, 0.3])(
+  'never promotes a hard rejection even when a reduction (%s) is supplied',
+  async (fraction) => {
+    const { options, offer, submit } = fixture();
+    offer.candidate.gate = {
+      ...offer.candidate.gate,
+      approved: false,
+      reason: 'AI_QUALITY_BELOW_MIN (3 < 5)',
+      explicitHardBlock: true,
+    };
+    offer.candidate.recoverable = true;
+    await expect(
+      runPortfolioLiveCycle({
+        ...options,
+        entry: {
+          ...options.entry,
+          selectEntries: () => ({
+            ranked: ['signal'],
+            pending: [],
+            reductions: [{ candidateId: 'signal', fraction }],
+          }),
+        },
+      }),
+    ).rejects.toThrow();
+    expect(submit).not.toHaveBeenCalled();
+  },
+);

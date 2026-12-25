@@ -26,6 +26,7 @@ import type {
   LivePortfolioOffer,
 } from './portfolioLiveCycle';
 
+import { closedMarketSnapshot } from '../portfolio/marketBreadth';
 const historyMs = 30 * 86_400_000;
 const unavailable = async () => {
   throw new Error('Exchange execution is disabled in portfolio shadow');
@@ -352,6 +353,19 @@ async function loadPortfolioMarket(
   if (live) {
     await childrenBySymbol.values().next().value?.runtime.reconcilePortfolio();
   }
+  const contextual = entry.requiresMarketBreadth?.(config);
+  const breadthPct =
+    contextual && (offers.length || candidates.length)
+      ? (
+          await closedMarketSnapshot(
+            marketConnector,
+            closedAt,
+            live?.concurrency ?? 1,
+            cacheOnly,
+            lookups,
+          )
+        ).breadthPct
+      : undefined;
   const market = {
     candle: (symbol: string, ago: number) =>
       lookups.get(symbol)?.get(closedAt - (ago + 1) * portfolioShadowStep),
@@ -359,11 +373,31 @@ async function loadPortfolioMarket(
   return {
     shadow: {
       candidates,
+      breadthPct,
       market,
       openingPrice: (symbol) => lookups.get(symbol)?.get(closedAt)?.open,
     },
     live: {
       offers,
+      breadthPct,
+      ...(contextual
+        ? {
+            capacity: async () => {
+              const occupied = await childrenBySymbol
+                .values()
+                .next()
+                .value?.runtime.occupiedSymbols?.();
+              if (!occupied) throw Error('Missing live portfolio capacity');
+              return {
+                occupied,
+                available: Math.max(
+                  0,
+                  entry.execution.maxPositions - occupied.length,
+                ),
+              };
+            },
+          }
+        : {}),
       market,
       async openingPrice({ strategy, symbol, direction }) {
         if (!childrenBySymbol.has(runtimeKey(strategy, symbol))) return;
@@ -378,7 +412,11 @@ async function loadPortfolioMarket(
           return undefined;
         return direction === 'LONG' ? quote.askPrice : quote.bidPrice;
       },
-      async submit({ candidate, prepared }, confirmation, onOrderError) {
+      async submit(
+        { candidate, prepared, fraction },
+        confirmation,
+        onOrderError,
+      ) {
         if (Date.now() >= closedAt + portfolioShadowStep)
           return 'PORTFOLIO_BOUNDARY_EXPIRED';
         const child = childrenBySymbol.get(
@@ -395,6 +433,7 @@ async function loadPortfolioMarket(
         return withReplayStrategyManifests(manifests, () =>
           child.runtime.submitPortfolioEntry({
             offer: prepared,
+            ...(fraction !== undefined ? { fraction } : {}),
             onOrderError,
             candle,
             btcCandle,

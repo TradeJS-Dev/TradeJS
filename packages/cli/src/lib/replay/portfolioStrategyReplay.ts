@@ -26,6 +26,7 @@ import type {
   StrategyConfig,
   TestTradeResult,
 } from '@tradejs/types';
+import { marketBreadth } from '../portfolio/marketBreadth';
 import { validatePortfolioSelection } from '../portfolio/selection';
 import { choosePortfolioEntries } from './portfolioSelection';
 import {
@@ -720,6 +721,17 @@ export async function replayPortfolioStrategy({
                         : undefined,
                   },
                 };
+                batch.config = config;
+                batch.capacity = {
+                  occupied: [...occupied],
+                  available: maxPositions - occupied.size,
+                };
+                if (entry.requiresMarketBreadth?.(config))
+                  batch.breadthPct = marketBreadth(
+                    symbols,
+                    batch.market.candle,
+                    batch.closedAt,
+                  );
                 const selection = study?.selectEntries
                   ? await study.selectEntries(
                       batch,
@@ -730,7 +742,11 @@ export async function replayPortfolioStrategy({
                       },
                     )
                   : entry.selectEntries(batch);
-                validatePortfolioSelection(batch, selection, step);
+                const reductions = validatePortfolioSelection(
+                  batch,
+                  selection,
+                  step,
+                );
                 offered += selection.ranked.length + selection.pending.length;
                 const byId = new Map(
                   offers.map((offer) => [offer.entry.candidate.id, offer]),
@@ -776,6 +792,12 @@ export async function replayPortfolioStrategy({
                     await runtime.test.getPosition(runtime.symbol),
                     null,
                   );
+                  const fraction = reductions.get(id);
+                  if (fraction !== undefined) {
+                    if (offer.entry.captured.approved)
+                      offer.entry.captured.decision.orderPlan.qty *= fraction;
+                    else offer.entry.captured.fraction = fraction;
+                  }
                   runtime.executionOffer = offer.entry;
                   let outcome: string | Signal;
                   try {
@@ -789,7 +811,7 @@ export async function replayPortfolioStrategy({
                     claim(
                       runtime,
                       signal,
-                      Number(config.MAX_LOSS_VALUE),
+                      Number(config.MAX_LOSS_VALUE) * (fraction ?? 1),
                       false,
                     );
                   } else if (

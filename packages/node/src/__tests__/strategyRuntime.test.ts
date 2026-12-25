@@ -1032,6 +1032,68 @@ describe('strategyRuntime', () => {
     manifestsModule.resetStrategyRegistryCache();
   });
 
+  it.each(['soft', 'hard', 'opposite', 'paused', 'disabled', 'hook'])(
+    'executes only a reduced grouped soft decision once (%s)',
+    async (mode) => {
+      mockEnrichSignalWithAi.mockResolvedValue(2);
+      manifestOverrides.set('TrendLine', {
+        name: 'TrendLine',
+        groupedEntry: () => () => 0.3,
+        hooks: { beforeEntryGate: () => ({ allow: mode !== 'hook' }) },
+      });
+      const signal = {
+        ...makeSignal(),
+        direction: 'SHORT',
+        aiAnalysis: {
+          quality: 2,
+          direction: mode === 'opposite' ? 'LONG' : 'SHORT',
+          qualityReason: mode === 'hard' ? 'hard-block' : 'quality',
+        },
+      };
+      const { strategy } = await makeRuntime(
+        () =>
+          makeDecisionEntry({
+            signal,
+            runtime: { ai: { enabled: true, mode: 'gate', minQuality: 5 } },
+          }),
+        { ENV: 'CRON', MAX_LOSS_VALUE: 30, MAKE_ORDERS: mode !== 'disabled' },
+        {
+          accountId: 'live',
+          deploymentId: 'test',
+          entriesPaused: mode === 'paused',
+        },
+      );
+      const offers: import('@tradejs/types').GroupedEntry[] = [];
+      const candle = {
+        timestamp: 1,
+        open: 222,
+        high: 224,
+        low: 221,
+        close: 222,
+        dt: 'test',
+        turnover: 1,
+        volume: 1,
+      };
+      await strategy(candle, candle, candle, (offer) => offers.push(offer));
+      expect(mockExecuteEntryOrder).not.toHaveBeenCalled();
+      if (mode !== 'soft' && mode !== 'hook') {
+        expect(offers).toHaveLength(0);
+        return;
+      }
+      expect(offers).toHaveLength(1);
+      const outcome = await offers[0].submit(0.3);
+      if (mode === 'hook') {
+        expect(outcome).toBe('PORTFOLIO_CONFIRMATION_BLOCKED_BY_HOOK');
+        expect(mockExecuteEntryOrder).not.toHaveBeenCalled();
+      } else {
+        expect(mockExecuteEntryOrder).toHaveBeenCalledTimes(1);
+        expect(mockExecuteEntryOrder).toHaveBeenCalledWith(
+          expect.objectContaining({ qty: 3 * 0.3 }),
+        );
+      }
+      expect(() => offers[0].submit(0.3)).toThrow('Repeated');
+    },
+  );
   it('gates entry by runtime.ai.minQuality', async () => {
     mockEnrichSignalWithAi.mockResolvedValue(4);
     const { strategy, connector } = await makeRuntime(() =>

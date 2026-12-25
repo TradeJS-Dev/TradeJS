@@ -49,6 +49,8 @@ import type {
   KlineChartData,
   KlineChartItem,
   PortfolioChildRuntime,
+  GroupedEntry,
+  StrategyCreatorParams,
   StrategyHookAiContext,
   StrategyHookCtx,
   StrategyHookEntryContext,
@@ -1051,6 +1053,7 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       options: {
         ethCandle?: KlineChartItem;
         coreDecisionOverride?: StrategyDecision;
+        defer?: (entry: GroupedEntry) => void;
       } = {},
     ) => {
       portfolioMarket = { candle, btcCandle };
@@ -1514,24 +1517,83 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
             quality,
             minAiQuality,
           });
-          await selectReplayEntry?.({
+          const analysis = signal.aiAnalysis;
+          const recoverable =
+            skipReason.startsWith('AI_QUALITY_BELOW_MIN (') &&
+            runtime.ai?.mode === 'gate' &&
+            !runtime.beforePlaceOrder &&
+            decision.orderPlan.positionIntent !== 'increase' &&
+            analysis != null &&
+            Number.isFinite(analysis.quality) &&
+            (analysis.direction == null ||
+              analysis.direction === signal.direction) &&
+            !(
+              'structuralHardBlockReasons' in analysis &&
+              Array.isArray(analysis.structuralHardBlockReasons) &&
+              analysis.structuralHardBlockReasons.length
+            ) &&
+            !/\bhard[- _]?block\b/i.test(
+              JSON.stringify(analysis.qualityReason ?? ''),
+            );
+          const rejected: Parameters<
+            NonNullable<StrategyCreatorParams['selectReplayEntry']>
+          >[0] = {
             decision,
             signal,
             approved: false,
             reason: skipReason,
-          });
+            recoverable,
+          };
+          const selected = await selectReplayEntry?.(rejected);
+          const offer = {
+            decision: { ...decision, signal },
+            approved: false,
+            reason: skipReason,
+            ai,
+            ml,
+            recoverable,
+          };
+          if (recoverable && selected && rejected.fraction !== undefined) {
+            return submitPortfolioEntry({
+              offer,
+              candle,
+              btcCandle,
+              fraction: rejected.fraction,
+            });
+          }
+          if (
+            recoverable &&
+            !portfolioLive &&
+            options.defer &&
+            env === 'CRON' &&
+            accountId &&
+            deploymentId
+          ) {
+            const select = decisionManifest?.groupedEntry?.(config, signal);
+            if (select) {
+              let submitted = false;
+              options.defer({
+                symbol,
+                select,
+                submit(fraction) {
+                  if (submitted) throw Error('Repeated grouped entry');
+                  submitted = true;
+                  return submitPortfolioEntry({
+                    offer,
+                    candle,
+                    btcCandle,
+                    fraction,
+                  });
+                },
+              });
+            }
+          }
           if (
             skipReason.startsWith('AI_QUALITY_BELOW_MIN (') &&
             !runtime.beforePlaceOrder &&
             decision.orderPlan.positionIntent !== 'increase'
           ) {
-            portfolioLive?.offer({
-              decision: { ...decision, signal },
-              approved: false,
-              reason: skipReason,
-              ai,
-              ml,
-            });
+            portfolioLive?.offer(offer);
           }
           signal.orderStatus = 'skipped';
           signal.orderSkipReason = skipReason;
@@ -1680,7 +1742,9 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       candle: KlineChartItem,
       btcCandle: KlineChartItem,
       ethCandle?: KlineChartItem,
-    ) => runWithDecisionOverride(candle, btcCandle, { ethCandle })) as any;
+      defer?: (entry: GroupedEntry) => void,
+    ) =>
+      runWithDecisionOverride(candle, btcCandle, { ethCandle, defer })) as any;
     strategy.__tradejsUpdateReferenceData = (params: {
       btcBinanceData?: KlineChartData;
       btcCoinbaseData?: KlineChartData;
@@ -1689,152 +1753,200 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
     strategy.__tradejsHasPendingBacktestEntry = () =>
       pendingBacktestEntry !== null;
 
-    if (portfolioLive) {
-      strategy.reconcilePortfolio = async () => {
-        await portfolio?.tick(Date.now());
-      };
-      const submitPortfolioEntry: PortfolioChildRuntime['submitPortfolioEntry'] =
-        async ({ offer, candle, btcCandle, confirmation, onOrderError }) => {
-          const { decision, ai, ml } = offer;
-          const { signal, entryContext, orderPlan } = decision;
-          if (
-            entriesPaused ||
-            !isRuntimeOrderExecutionEnabled({ config, env, connector }) ||
-            entryContext.symbol !== symbol ||
-            signal.symbol !== symbol ||
-            entryContext.strategy !== strategyName ||
-            signal.strategy !== strategyName ||
-            signal.direction !== entryContext.direction ||
-            orderPlan.positionIntent === 'increase' ||
-            (confirmation
-              ? offer.approved ||
-                !offer.reason?.startsWith('AI_QUALITY_BELOW_MIN (')
-              : !offer.approved)
-          )
-            return 'PORTFOLIO_ENTRY_NOT_ALLOWED';
+    const submitPortfolioEntry: PortfolioChildRuntime['submitPortfolioEntry'] =
+      async ({
+        offer,
+        candle,
+        btcCandle,
+        confirmation,
+        fraction,
+        onOrderError,
+      }) => {
+        const { decision, ai, ml } = offer;
+        const { signal, entryContext, orderPlan } = decision;
+        if (
+          entriesPaused ||
+          !isRuntimeOrderExecutionEnabled({ config, env, connector }) ||
+          entryContext.symbol !== symbol ||
+          signal.symbol !== symbol ||
+          entryContext.strategy !== strategyName ||
+          signal.strategy !== strategyName ||
+          signal.direction !== entryContext.direction ||
+          orderPlan.positionIntent === 'increase' ||
+          (fraction !== undefined &&
+            (confirmation ||
+              !Number.isFinite(fraction) ||
+              fraction <= 0 ||
+              fraction >= 1)) ||
+          (confirmation
+            ? offer.approved ||
+              !offer.reason?.startsWith('AI_QUALITY_BELOW_MIN (')
+            : !offer.approved &&
+              !(
+                offer.recoverable &&
+                fraction !== undefined &&
+                offer.reason?.startsWith('AI_QUALITY_BELOW_MIN (')
+              ))
+        )
+          return 'PORTFOLIO_ENTRY_NOT_ALLOWED';
 
-          const market = { candle, btcCandle };
-          const manifest = resolveManifest(strategyName);
-          const runtime = resolveEntryRuntimePolicy({
-            decision,
-            config,
-            manifest,
-            policyProfile: getPolicyProfile(),
+        const market = { candle, btcCandle };
+        const manifest = resolveManifest(strategyName);
+        const runtime = resolveEntryRuntimePolicy({
+          decision,
+          config,
+          manifest,
+          policyProfile: getPolicyProfile(),
+        });
+        const basePrices = entryContext.prices;
+        const reducedRisk =
+          fraction === undefined ? undefined : config.MAX_LOSS_VALUE * fraction;
+        const prepared = confirmation
+          ? {
+              ...decision,
+              entryContext: {
+                ...entryContext,
+                timestamp: confirmation.timestamp,
+                prices: { ...basePrices, currentPrice: confirmation.price },
+              },
+              orderPlan: {
+                ...orderPlan,
+                qty: confirmation.qty,
+                stopLossDistance: undefined,
+              },
+              signal: {
+                ...signal,
+                orderId: undefined,
+                timestamp: confirmation.timestamp,
+                prices: {
+                  ...signal.prices,
+                  currentPrice: confirmation.price,
+                },
+              },
+            }
+          : decision;
+        if (fraction !== undefined) {
+          const qty = prepared.orderPlan.qty * fraction;
+          if (
+            !(
+              Number.isFinite(qty) &&
+              qty > 0 &&
+              reducedRisk &&
+              Number.isFinite(reducedRisk) &&
+              reducedRisk > 0
+            )
+          )
+            return 'INVALID_REDUCED_RISK';
+          prepared.orderPlan = { ...prepared.orderPlan, qty };
+          prepared.signal.orderStatus = undefined;
+          prepared.signal.orderSkipReason = undefined;
+          prepared.signal.riskDecision = assessRuntimeEntryRisk({
+            qty,
+            entryPrice: basePrices.currentPrice,
+            stopLossPrice: orderPlan.stopLossPrice,
+            maxLossValue: reducedRisk,
           });
-          const basePrices = entryContext.prices;
-          const prepared = confirmation
-            ? {
-                ...decision,
-                entryContext: {
-                  ...entryContext,
-                  timestamp: confirmation.timestamp,
-                  prices: { ...basePrices, currentPrice: confirmation.price },
-                },
-                orderPlan: {
-                  ...orderPlan,
-                  qty: confirmation.qty,
-                  stopLossDistance: undefined,
-                },
-                signal: {
-                  ...signal,
-                  orderId: undefined,
-                  timestamp: confirmation.timestamp,
-                  prices: {
-                    ...signal.prices,
-                    currentPrice: confirmation.price,
-                  },
-                },
-              }
-            : decision;
-          const hookCtx = confirmation
+        }
+        const hookCtx =
+          confirmation || reducedRisk !== undefined
             ? {
                 ...getHookCtx(),
                 strategyConfig: {
                   ...config,
-                  MAX_LOSS_VALUE: confirmation.risk,
+                  MAX_LOSS_VALUE: confirmation?.risk ?? reducedRisk,
                 },
               }
             : getHookCtx();
-          const entry = buildHookEntry({ decision: prepared, runtime });
-          const policy = buildHookPolicy({
-            quality: ai?.quality,
-            makeOrdersEnabled: true,
-            minAiQuality: runtime.ai?.minQuality ?? 4,
-          });
-          if (confirmation) {
-            const confirmed = plan
-              ? await resolveDataFrame(
-                  plan,
-                  confirmation.timestamp,
-                  signal.dataDecision?.manifestHash,
-                )
-              : undefined;
-            if (confirmed?.blocked) return confirmed.blocked;
-            if (confirmed?.active) {
-              prepared.signal.dataDecision = confirmed.signalDecision;
-              const base = prepared.signal.additionalIndicators?.baseContext;
-              if (base)
-                prepared.signal.additionalIndicators = {
-                  ...prepared.signal.additionalIndicators,
-                  baseContext: addProviders(base, confirmed),
-                };
-            }
-            const gate = await invokeGateHooks(
-              'beforeEntryGate',
-              manifest?.hooks?.beforeEntryGate,
-              {
-                ...(confirmed?.active
-                  ? { providers: confirmed.providers }
-                  : {}),
-                ctx: hookCtx,
-                market,
-                decision: prepared,
-                entry,
-                policy,
-                ml,
-                ai,
-              },
-              { decision: prepared, entry, market },
-            );
-            if (gate?.allow === false)
-              return 'PORTFOLIO_CONFIRMATION_BLOCKED_BY_HOOK';
+        const entry = buildHookEntry({ decision: prepared, runtime });
+        const policy = buildHookPolicy({
+          quality: ai?.quality,
+          makeOrdersEnabled: true,
+          minAiQuality: runtime.ai?.minQuality ?? 4,
+        });
+        const confirmed =
+          confirmation && plan
+            ? await resolveDataFrame(
+                plan,
+                confirmation.timestamp,
+                signal.dataDecision?.manifestHash,
+              )
+            : undefined;
+        if (confirmation) {
+          if (confirmed?.blocked) return confirmed.blocked;
+          if (confirmed?.active) {
+            prepared.signal.dataDecision = confirmed.signalDecision;
+            const base = prepared.signal.additionalIndicators?.baseContext;
+            if (base)
+              prepared.signal.additionalIndicators = {
+                ...prepared.signal.additionalIndicators,
+                baseContext: addProviders(base, confirmed),
+              };
+          }
+        }
+        if (confirmation || !offer.approved) {
+          const gate = await invokeGateHooks(
+            'beforeEntryGate',
+            manifest?.hooks?.beforeEntryGate,
+            {
+              ...(confirmed?.active ? { providers: confirmed.providers } : {}),
+              ctx: hookCtx,
+              market,
+              decision: prepared,
+              entry,
+              policy,
+              ml,
+              ai,
+            },
+            { decision: prepared, entry, market },
+          );
+          if (gate?.allow === false)
+            return 'PORTFOLIO_CONFIRMATION_BLOCKED_BY_HOOK';
+          if (confirmation)
             prepared.signal.riskDecision = assessRuntimeEntryRisk({
               qty: confirmation.qty,
               entryPrice: confirmation.price,
               stopLossPrice: orderPlan.stopLossPrice,
               maxLossValue: confirmation.risk,
             });
+        }
+        prepared.signal.allocatorDecision = buildRuntimeAdmissionDecision({
+          status: 'approved',
+          reason: 'ENTRY_ADMITTED',
+        });
+        const outcome = await executeEntryDecision({
+          portfolio,
+          portfolioTime: Date.now(),
+          connector,
+          symbol,
+          decision: prepared,
+          runtime,
+          manifest,
+          hookCtx,
+          market,
+          entry,
+          policy,
+          ml,
+          ai,
+          recordRuntimeJournal,
+          entryLifecycleScope,
+          invokeStageHooks,
+          notifyRuntimeError,
+        }).catch((error: unknown) => {
+          if (prepared.signal.orderStatus === 'failed') {
+            onOrderError?.(prepared.signal);
           }
-          prepared.signal.allocatorDecision = buildRuntimeAdmissionDecision({
-            status: 'approved',
-            reason: 'ENTRY_ADMITTED',
-          });
-          const outcome = await executeEntryDecision({
-            portfolio,
-            portfolioTime: Date.now(),
-            connector,
-            symbol,
-            decision: prepared,
-            runtime,
-            manifest,
-            hookCtx,
-            market,
-            entry,
-            policy,
-            ml,
-            ai,
-            recordRuntimeJournal,
-            entryLifecycleScope,
-            invokeStageHooks,
-            notifyRuntimeError,
-          }).catch((error: unknown) => {
-            if (prepared.signal.orderStatus === 'failed') {
-              onOrderError?.(prepared.signal);
-            }
-            throw error;
-          });
-          return outcome ?? 'PORTFOLIO_ORDER_UNAVAILABLE';
-        };
+          throw error;
+        });
+        return outcome ?? 'PORTFOLIO_ORDER_UNAVAILABLE';
+      };
+    if (portfolioLive) {
+      strategy.reconcilePortfolio = async () => {
+        await portfolio?.tick(Date.now());
+      };
+      strategy.occupiedSymbols = async () => {
+        if (!portfolio) throw Error('Missing portfolio coordinator');
+        return portfolio.occupiedSymbols(Date.now());
+      };
       strategy.submitPortfolioEntry = submitPortfolioEntry;
     }
 

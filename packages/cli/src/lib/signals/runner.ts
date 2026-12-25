@@ -69,6 +69,8 @@ import {
   portfolioShadowStep,
   runPortfolioShadowCycle,
 } from './portfolioShadowCycle';
+import { collectGroupedEntries } from './groupedEntries';
+import { closedMarketSnapshot } from '../portfolio/marketBreadth';
 import { runPortfolioLiveCycle } from './portfolioLiveCycle';
 import { buildRuntimeLineage } from '../runtimeLineage';
 import {
@@ -748,6 +750,15 @@ export const createSignalsRunner = (
         onError: (name, reason) =>
           logger.error('Closed market unavailable for %s: %s', name, reason),
       });
+      const grouped =
+        !partialMarket &&
+        universe === 'crypto' &&
+        deployment &&
+        accountId &&
+        config.makeOrders &&
+        !config.cacheOnly
+          ? collectGroupedEntries()
+          : undefined;
       const evaluateTicker = createSignalsTickerEvaluator({
         userName: config.userName,
         makeOrders: config.makeOrders,
@@ -761,6 +772,7 @@ export const createSignalsRunner = (
           primaryEthByTimestamp,
           runtimeStrategies,
           matchesStrategySymbol,
+          grouped,
           closedMarkets,
           strategyStats,
           runtimeCloseNotifications,
@@ -797,6 +809,19 @@ export const createSignalsRunner = (
         });
       });
 
+      if (grouped) {
+        const closedAt = Math.floor(currentTimestamp / intervalMs) * intervalMs;
+        await grouped.flush(
+          () =>
+            closedMarketSnapshot(
+              marketConnector,
+              closedAt,
+              signalsParallel,
+              false,
+            ),
+          () => Date.now() >= closedAt && Date.now() < closedAt + 900000,
+        );
+      }
       logStrategyTimings(strategyStats, deployment?.id, interval);
 
       if (config.notify) {

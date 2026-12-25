@@ -16,6 +16,7 @@ interface Proposal {
 
 export interface PortfolioShadowMarket {
   candidates: readonly Proposal[];
+  breadthPct?: number;
   market: PortfolioEntryBatch['market'];
   openingPrice(symbol: string): number | undefined;
 }
@@ -171,6 +172,12 @@ export async function runPortfolioShadowCycle({
   const batch = {
     closedAt,
     candidates: snapshot.candidates.map(({ candidate }) => candidate),
+    config,
+    breadthPct: snapshot.breadthPct,
+    capacity: {
+      occupied: [...positions.keys()],
+      available: Math.max(0, maxPositions - positions.size),
+    },
     market: {
       candle: (symbol: string, ago: number) =>
         Number.isSafeInteger(ago) && ago >= 0

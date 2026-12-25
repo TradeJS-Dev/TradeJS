@@ -28,6 +28,7 @@ import { recordStrategyReason, type StrategySkipStatsMap } from './skipStats';
 type CandleData = Awaited<ReturnType<Connector['kline']>>;
 
 export type SignalsCycleContext = {
+  grouped?: ReturnType<typeof import('./groupedEntries').collectGroupedEntries>;
   connectorName: string;
   connector: Connector;
   btcBinanceData: CandleData;
@@ -202,6 +203,7 @@ export const createSignalsTickerEvaluator =
         previousEthData.length,
       ];
       let evaluation: Awaited<ReturnType<SignalsStrategyLifecycle['evaluate']>>;
+      let deferred: import('@tradejs/types').GroupedEntry | undefined;
       const evaluationStart = performance.now();
       try {
         evaluation = await lifecycle.evaluate({
@@ -260,7 +262,15 @@ export const createSignalsTickerEvaluator =
                 : {}),
               onRuntimeClose,
             }),
-          run: (strategy) => strategy(lastCandle, btcLastCandle, ethLastCandle),
+          run: (strategy) =>
+            context.grouped &&
+            lastCandle.timestamp ===
+              Math.floor(currentTimestamp / intervalMs) * intervalMs -
+                intervalMs
+              ? strategy(lastCandle, btcLastCandle, ethLastCandle, (offer) => {
+                  deferred = offer;
+                })
+              : strategy(lastCandle, btcLastCandle, ethLastCandle),
         });
       } finally {
         previousData.length = initialLengths[0];
@@ -323,77 +333,96 @@ export const createSignalsTickerEvaluator =
         continue;
       }
 
-      if (stats) stats.signals += 1;
-      signal.runtimeConfigId = runtimeIdentity;
-      signal.strategyRevision = strategyRevision;
-      signal.runtimeLineage = runtimeLineage;
-      signal.deploymentId = deploymentId;
-      signal.accountId = accountId;
-      const signalRuntimeIdentity = [
-        ...(deploymentId ? [deploymentId, accountId ?? 'default-account'] : []),
-        strategyRevision,
-      ].join(':');
-      if (
-        signalRuntimeIdentity &&
-        !signal.signalId.endsWith(`:${signalRuntimeIdentity}`)
-      ) {
-        signal.signalId = `${signal.signalId}:${signalRuntimeIdentity}`;
-      }
-      await enrichSignalWithBinanceMarketContext({ signal, env: 'CRON' });
-      if (
-        signal.orderStatus === 'skipped' &&
-        typeof signal.orderSkipReason === 'string' &&
-        signal.orderSkipReason.trim()
-      ) {
-        recordStrategyReason(
-          strategyStats,
-          strategyName,
-          signal.orderSkipReason,
-          'runtime',
-        );
-      }
-      strategySignals.push(signal);
-      saveRuntimeSignal?.(userName, signal);
-      await saveRuntimeSignalEvaluation?.({
-        evaluationId: buildRuntimeSignalEvaluationId({
-          strategyName,
-          symbol,
-          timestamp: lastCandle.timestamp,
+      const finish = async (outcome?: string | Signal) => {
+        if (typeof outcome === 'string') {
+          signal.orderStatus = 'skipped';
+          signal.orderSkipReason = outcome;
+        }
+        if (stats) stats.signals += 1;
+        signal.runtimeConfigId = runtimeIdentity;
+        signal.strategyRevision = strategyRevision;
+        signal.runtimeLineage = runtimeLineage;
+        signal.deploymentId = deploymentId;
+        signal.accountId = accountId;
+        const signalRuntimeIdentity = [
+          ...(deploymentId
+            ? [deploymentId, accountId ?? 'default-account']
+            : []),
+          strategyRevision,
+        ].join(':');
+        if (
+          signalRuntimeIdentity &&
+          !signal.signalId.endsWith(`:${signalRuntimeIdentity}`)
+        ) {
+          signal.signalId = `${signal.signalId}:${signalRuntimeIdentity}`;
+        }
+        await enrichSignalWithBinanceMarketContext({ signal, env: 'CRON' });
+        if (
+          signal.orderStatus === 'skipped' &&
+          typeof signal.orderSkipReason === 'string' &&
+          signal.orderSkipReason.trim()
+        ) {
+          recordStrategyReason(
+            strategyStats,
+            strategyName,
+            signal.orderSkipReason,
+            'runtime',
+          );
+        }
+        if (!deferred) strategySignals.push(signal);
+        saveRuntimeSignal?.(userName, signal);
+        await saveRuntimeSignalEvaluation?.({
+          evaluationId: buildRuntimeSignalEvaluationId({
+            strategyName,
+            symbol,
+            timestamp: lastCandle.timestamp,
+            runtimeConfigId: runtimeIdentity,
+            strategyRevision,
+            deploymentId,
+            accountId,
+          }),
+          userName,
+          strategy: strategyName,
           runtimeConfigId: runtimeIdentity,
           strategyRevision,
-          deploymentId,
+          runtimeLineage,
+          ...(dataDecision ? { dataDecision } : {}),
+          symbol,
+          interval,
+          universe,
+          assetClass: instrument?.assetClass,
           accountId,
-        }),
-        userName,
-        strategy: strategyName,
-        runtimeConfigId: runtimeIdentity,
-        strategyRevision,
-        runtimeLineage,
-        ...(dataDecision ? { dataDecision } : {}),
-        symbol,
-        interval,
-        universe,
-        assetClass: instrument?.assetClass,
-        accountId,
-        deploymentId,
-        policyProfileId: signal.policyProfileId,
-        timestamp: lastCandle.timestamp,
-        evaluatedAt: Date.now(),
-        status: 'signal',
-        reason: signal.orderSkipReason || signal.orderStatus || 'SIGNAL',
-        signalId: signal.signalId,
-        direction: signal.direction,
-        orderStatus: signal.orderStatus,
-        orderSkipReason: signal.orderSkipReason,
-        ...(signal.aiAnalysis ? { aiAnalysis: signal.aiAnalysis } : {}),
-        ...(signal.assessment ? { assessment: signal.assessment } : {}),
-        ...(signal.allocatorDecision
-          ? { allocatorDecision: signal.allocatorDecision }
-          : {}),
-        ...(signal.riskDecision ? { riskDecision: signal.riskDecision } : {}),
-        ...(signal.ml ? { ml: signal.ml } : {}),
-      });
-      logger.info('Signal found %s by strategy %s', symbol, strategyName);
+          deploymentId,
+          policyProfileId: signal.policyProfileId,
+          timestamp: lastCandle.timestamp,
+          evaluatedAt: Date.now(),
+          status: 'signal',
+          reason: signal.orderSkipReason || signal.orderStatus || 'SIGNAL',
+          signalId: signal.signalId,
+          direction: signal.direction,
+          orderStatus: signal.orderStatus,
+          orderSkipReason: signal.orderSkipReason,
+          ...(signal.aiAnalysis ? { aiAnalysis: signal.aiAnalysis } : {}),
+          ...(signal.assessment ? { assessment: signal.assessment } : {}),
+          ...(signal.allocatorDecision
+            ? { allocatorDecision: signal.allocatorDecision }
+            : {}),
+          ...(signal.riskDecision ? { riskDecision: signal.riskDecision } : {}),
+          ...(signal.ml ? { ml: signal.ml } : {}),
+        });
+        logger.info('Signal found %s by strategy %s', symbol, strategyName);
+      };
+      if (context.grouped && deferred) {
+        strategySignals.push(signal);
+        context.grouped.add(
+          JSON.stringify([
+            strategyName,
+            strategyRevision,
+            lastCandle.timestamp,
+          ]),
+          { offer: deferred, finish },
+        );
+      } else await finish();
     }
 
     return strategySignals;

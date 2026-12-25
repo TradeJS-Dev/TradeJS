@@ -12,6 +12,9 @@ export interface PortfolioEntryCandidate {
   direction: Direction;
   stop: number;
   targets: readonly number[];
+  pattern?: string;
+  /** True only for an otherwise admissible local quality rejection. */
+  recoverable?: boolean;
   gate: {
     approved: boolean;
     reason: string | null;
@@ -23,6 +26,10 @@ export interface PortfolioEntryCandidate {
 export interface PortfolioEntryBatch {
   closedAt: number;
   candidates: readonly PortfolioEntryCandidate[];
+  config?: StrategyConfig;
+  capacity?: { occupied: readonly string[]; available: number };
+  /** Percentage of rising USDT perpetuals on the last closed M15 bar. */
+  breadthPct?: number;
   market: {
     candle(symbol: string, barsAgo: number): Candle | undefined;
   };
@@ -30,6 +37,8 @@ export interface PortfolioEntryBatch {
 
 export interface PortfolioEntrySelection {
   ranked: readonly string[];
+  /** A reduction is mandatory for any direct soft rejection admitted by the policy. */
+  reductions?: readonly { candidateId: string; fraction: number }[];
   pending: readonly { candidateId: string; confirmAt: number }[];
 }
 
@@ -59,6 +68,7 @@ export interface PortfolioStrategyEntry<TConfig extends StrategyConfig = any> {
   defaults: TConfig;
   parseConfig(input: unknown): TConfig;
   resolveChildren(config: TConfig): readonly PortfolioChildStrategy[];
+  requiresMarketBreadth?(config: TConfig): boolean;
   selectEntries(batch: PortfolioEntryBatch): PortfolioEntrySelection;
   confirmEntry(
     input: PortfolioConfirmation,

@@ -14,6 +14,7 @@ export interface LivePortfolioOffer {
   candidate: PortfolioEntryCandidate;
   prepared: PreparedPortfolioEntry;
   minNetRewardToRisk: number;
+  fraction?: number;
 }
 
 type Confirmation = Parameters<
@@ -21,6 +22,8 @@ type Confirmation = Parameters<
 >[0]['confirmation'];
 export interface LivePortfolioMarket {
   offers: readonly LivePortfolioOffer[];
+  breadthPct?: number;
+  capacity?(): Promise<NonNullable<PortfolioEntryBatch['capacity']>>;
   market: PortfolioEntryBatch['market'];
   openingPrice(candidate: PortfolioEntryCandidate): Promise<number | undefined>;
   submit(
@@ -101,6 +104,8 @@ export async function runPortfolioLiveCycle({
   const batch: PortfolioEntryBatch = {
     closedAt,
     candidates: snapshot.offers.map(({ candidate }) => candidate),
+    config,
+    breadthPct: snapshot.breadthPct,
     market: {
       candle: (symbol, ago) => {
         if (!Number.isSafeInteger(ago) || ago < 0) return undefined;
@@ -116,8 +121,42 @@ export async function runPortfolioLiveCycle({
   );
   if (offers.size !== snapshot.offers.length)
     throw new Error('Duplicate live portfolio proposal');
+  const confirmDue = async () => {
+    for (const offer of due) {
+      const { candidate, minNetRewardToRisk } = offer;
+      const candle = batch.market.candle(candidate.symbol, 0);
+      if (!candle) continue;
+      const openingPrice = await snapshot.openingPrice(candidate);
+      if (!openingPrice || !Number.isFinite(openingPrice) || openingPrice < 0)
+        continue;
+      const fill = entry.confirmEntry({
+        candidate,
+        candle,
+        openingPrice,
+        minNetRewardToRisk,
+        config,
+      });
+      if (
+        !fill ||
+        !Number.isFinite(fill.qty) ||
+        fill.qty <= 0 ||
+        !Number.isFinite(fill.risk) ||
+        fill.risk <= 0
+      )
+        continue;
+      await submit(offer, {
+        ...fill,
+        price: openingPrice,
+        timestamp: closedAt,
+      });
+    }
+  };
+  if (snapshot.capacity) {
+    await confirmDue();
+    batch.capacity = await snapshot.capacity();
+  }
   const selection = entry.selectEntries(batch);
-  validatePortfolioSelection(batch, selection, step);
+  const reductions = validatePortfolioSelection(batch, selection, step);
   const pending = selection.pending.map(({ candidateId, confirmAt }) => ({
     ...offers.get(candidateId)!,
     confirmAt,
@@ -130,34 +169,11 @@ export async function runPortfolioLiveCycle({
   )
     return null;
 
-  for (const offer of due) {
-    const { candidate, minNetRewardToRisk } = offer;
-    const candle = batch.market.candle(candidate.symbol, 0);
-    if (!candle) continue;
-    const openingPrice = await snapshot.openingPrice(candidate);
-    if (!openingPrice || !Number.isFinite(openingPrice) || openingPrice < 0)
-      continue;
-    const fill = entry.confirmEntry({
-      candidate,
-      candle,
-      openingPrice,
-      minNetRewardToRisk,
-      config,
-    });
-    if (
-      !fill ||
-      !Number.isFinite(fill.qty) ||
-      fill.qty <= 0 ||
-      !Number.isFinite(fill.risk) ||
-      fill.risk <= 0
-    )
-      continue;
-    await submit(offer, {
-      ...fill,
-      price: openingPrice,
-      timestamp: closedAt,
-    });
+  if (!snapshot.capacity) await confirmDue();
+  for (const id of selection.ranked) {
+    const offer = offers.get(id)!;
+    const fraction = reductions.get(id);
+    await submit(fraction === undefined ? offer : { ...offer, fraction });
   }
-  for (const id of selection.ranked) await submit(offers.get(id)!);
   return { closedAt, candidates: offers.size, pending: pending.length };
 }

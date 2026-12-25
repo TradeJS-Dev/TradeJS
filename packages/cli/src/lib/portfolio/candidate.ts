@@ -25,13 +25,23 @@ export function portfolioReplayDecisionKey({
 }
 
 export function toPortfolioCandidate(
-  { signal, decision, reason, approved }: PortfolioCapture,
+  { signal, decision, reason, approved, recoverable }: PortfolioCapture,
   strategy: string,
   symbol: string,
 ): PortfolioEntryCandidate {
   const analysis = signal.aiAnalysis;
+  const context = signal.additionalIndicators?.tradingPatternsContext;
+  const pattern =
+    context &&
+    typeof context === 'object' &&
+    'selectedPattern' in context &&
+    typeof context.selectedPattern === 'string'
+      ? context.selectedPattern
+      : undefined;
   return {
     id: signal.signalId,
+    ...(pattern ? { pattern } : {}),
+    ...(recoverable ? { recoverable } : {}),
     strategy,
     symbol,
     direction: decision.entryContext.direction,

@@ -8,7 +8,17 @@ export function validatePortfolioSelection(
   batch: PortfolioEntryBatch,
   selection: PortfolioEntrySelection,
   step: number,
-): void {
+): Map<string, number> {
+  const reductions = new Map<string, number>();
+  for (const { candidateId, fraction } of selection.reductions ?? []) {
+    if (
+      !(Number.isFinite(fraction) && fraction > 0 && fraction < 1) ||
+      reductions.has(candidateId) ||
+      !selection.ranked.includes(candidateId)
+    )
+      throw Error('Invalid portfolio reduction');
+    reductions.set(candidateId, fraction);
+  }
   const seen = new Set<string>();
   const available = new Map(batch.candidates.map((item) => [item.id, item]));
   const take = (id: string): PortfolioEntryCandidate => {
@@ -20,7 +30,16 @@ export function validatePortfolioSelection(
     return candidate;
   };
   for (const id of selection.ranked) {
-    if (!take(id).gate.approved)
+    const { gate, recoverable } = take(id);
+    if (
+      !gate.approved &&
+      !(
+        reductions.has(id) &&
+        recoverable &&
+        !gate.explicitHardBlock &&
+        gate.reason?.startsWith('AI_QUALITY_BELOW_MIN (')
+      )
+    )
       throw new Error(`Rejected immediate entry: ${id}`);
   }
   for (const { candidateId, confirmAt } of selection.pending) {
@@ -34,4 +53,5 @@ export function validatePortfolioSelection(
       throw new Error(`Invalid delayed portfolio entry: ${candidateId}`);
     }
   }
+  return reductions;
 }

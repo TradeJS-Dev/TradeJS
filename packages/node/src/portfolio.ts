@@ -187,6 +187,20 @@ export function createPortfolioCoordinator({
     );
   }
   return {
+    async occupiedSymbols(now: number) {
+      const { state, observation } = await transact(
+        now,
+        (state) => ({ state, result: undefined }),
+        true,
+      );
+      return [
+        ...new Set(
+          [...observation.positions, ...state.reservations].map(
+            (x) => x.symbol,
+          ),
+        ),
+      ];
+    },
     async context(now: number) {
       const state = (await store.read()) ?? createPortfolioState(fingerprint);
       if (!acceptsFingerprint(state.fingerprint))

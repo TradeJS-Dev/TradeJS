@@ -308,6 +308,11 @@ export type ClosedMarketDecision = { closedAt: number; symbol: string } & (
 );
 
 export interface StrategyManifest {
+  /** Optional same-close group rule for soft local gate rejections. */
+  groupedEntry?(
+    config: StrategyConfig,
+    signal: Signal,
+  ): import('./backtest').GroupedEntry['select'] | undefined;
   closedMarket?: ClosedMarketSelector;
   aiFeatures?: readonly import('./aiFeatures').AiFeatureDefinition[];
   name: string;

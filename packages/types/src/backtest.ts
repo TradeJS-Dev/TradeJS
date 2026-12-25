@@ -75,13 +75,25 @@ export interface ExecutionCostModel {
   capturedAt: number;
 }
 
+/** A cycle-local continuation. Only the bound runtime can execute it. */
+export interface GroupedEntry {
+  symbol: string;
+  select(input: {
+    count: number;
+    breadthPct: number;
+    btcHour: number;
+  }): number | null;
+  submit(fraction: number): Promise<string | Signal>;
+}
 export type Strategy = (
   candle: KlineChartItem,
   btcCandle: KlineChartItem,
   ethCandle?: KlineChartItem,
+  defer?: (offer: GroupedEntry) => void,
 ) => Promise<string | Signal>;
 
 export interface PreparedPortfolioEntry {
+  recoverable?: boolean;
   decision: Extract<
     import('./strategyExecution').StrategyDecision,
     { kind: 'entry' }
@@ -94,8 +106,10 @@ export interface PreparedPortfolioEntry {
 
 export type PortfolioChildRuntime = Strategy & {
   reconcilePortfolio(): Promise<void>;
+  occupiedSymbols?(): Promise<string[]>;
   submitPortfolioEntry(input: {
     offer: PreparedPortfolioEntry;
+    fraction?: number;
     /** A failed order may still need to propagate an execution safety error. */
     onOrderError?: (signal: Signal) => void;
     candle: KlineChartItem;
@@ -213,6 +227,9 @@ export interface StrategyCreatorParams {
     signal: Signal;
     approved: boolean;
     reason: string | null;
+    /** Filled only by a validated portfolio replay selection. */
+    fraction?: number;
+    recoverable?: boolean;
   }) => Promise<boolean>;
   onRuntimeClose?: (event: RuntimeStrategyCloseNotification) => void;
 }
