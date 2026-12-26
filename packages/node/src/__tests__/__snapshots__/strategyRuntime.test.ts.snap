@@ -1426,6 +1426,7 @@ exports[`strategyRuntime hook params snapshots beforeEntryGate params snapshot (
     "makeOrdersEnabled": true,
     "minAiQuality": 5,
   },
+  "previousCandles": "[Function]",
 }
 `;
 
@@ -1567,6 +1568,7 @@ exports[`strategyRuntime hook params snapshots beforeEntryGate params snapshot (
     "makeOrdersEnabled": true,
     "minAiQuality": 4,
   },
+  "previousCandles": "[Function]",
 }
 `;
 

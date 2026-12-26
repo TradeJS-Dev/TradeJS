@@ -1197,6 +1197,27 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         connector,
       });
 
+      // A regular exit already checks its journal owner. Protection changes and
+      // scale-ins must not mutate a position managed by a portfolio child.
+      if (
+        !portfolioLive &&
+        makeOrdersEnabled &&
+        env === 'CRON' &&
+        accountId &&
+        deploymentId &&
+        (decision.kind === 'protect' ||
+          (decision.kind === 'entry' &&
+            decision.orderPlan.positionIntent === 'increase'))
+      ) {
+        const owner = await getActiveRuntimeTrade({
+          userName,
+          symbol,
+          accountId,
+          deploymentId,
+        });
+        if (owner?.runtimeConfigId?.startsWith('portfolio:'))
+          return 'PORTFOLIO_POSITION_NOT_OWNED';
+      }
       if (
         portfolioLive &&
         (decision.kind === 'exit' || decision.kind === 'protect')
@@ -1632,6 +1653,27 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
         decisionManifest?.hooks?.beforeEntryGate,
         {
           ...(frame?.active ? { providers: frame.providers } : {}),
+          previousCandles(series: 'symbol' | 'btc', count: number) {
+            if (
+              !Number.isSafeInteger(count) ||
+              count < 1 ||
+              count > 1536 ||
+              !primaryIntervalMs
+            )
+              return [];
+            const history = series === 'btc' ? btcData : data;
+            const end = history.length - 1;
+            if (end < count || history[end]?.timestamp !== candle.timestamp)
+              return [];
+            const prior = history.slice(end - count, end);
+            return prior.every(
+              (bar, i) =>
+                bar.timestamp ===
+                candle.timestamp - (count - i) * primaryIntervalMs,
+            )
+              ? prior.map((bar) => ({ ...bar }))
+              : [];
+          },
           ctx: decisionHookCtx,
           market,
           decision,

@@ -234,6 +234,11 @@ export interface StrategyHookPolicyContext {
 }
 
 export interface StrategyHookBeforeEntryGateContext {
+  /** Contiguous bars before the decision candle, oldest first. Empty on gaps. */
+  previousCandles?: (
+    series: 'symbol' | 'btc',
+    count: number,
+  ) => readonly KlineChartItem[];
   providers?: import('./dataProviders').ProviderContext;
   ctx: StrategyHookCtx;
   market: Required<Pick<StrategyHookMarketContext, 'candle' | 'btcCandle'>>;

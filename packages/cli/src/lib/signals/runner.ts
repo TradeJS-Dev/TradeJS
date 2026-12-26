@@ -72,6 +72,7 @@ import {
 import { collectGroupedEntries } from './groupedEntries';
 import { closedMarketSnapshot } from '../portfolio/marketBreadth';
 import { runPortfolioLiveCycle } from './portfolioLiveCycle';
+import { validatePortfolioDeployment } from './portfolioDeployment';
 import { buildRuntimeLineage } from '../runtimeLineage';
 import {
   createStrategySkipStats,
@@ -1008,16 +1009,7 @@ export const createSignalsRunner = (
   ) => {
     const live = !config.portfolioShadow;
     let evaluated = false;
-    const enabled = strategies.filter(({ enabled }) => enabled);
-    if (
-      live &&
-      enabled.some(({ portfolioEntry }) => portfolioEntry) &&
-      enabled.length !== 1
-    ) {
-      throw new Error(
-        'Live portfolio execution requires one enabled strategy in the deployment',
-      );
-    }
+    if (live) validatePortfolioDeployment(strategies);
     for (const strategy of strategies) {
       const entry = strategy.portfolioEntry;
       if (

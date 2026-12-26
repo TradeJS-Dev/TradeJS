@@ -104,7 +104,7 @@ async function loadPortfolioMarket(
   );
   const policy: PortfolioPolicyConfig = {
     id: `portfolio-${entry.manifest.name.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
-    scope: 'account',
+    scope: entry.liveScope === 'children' ? { strategies: names } : 'account',
     riskUnit: 1,
     maxPositions: entry.execution.maxPositions,
     observationIntervalMs: portfolioShadowStep,

@@ -64,6 +64,8 @@ export interface PortfolioChildStrategy {
 
 export interface PortfolioStrategyEntry<TConfig extends StrategyConfig = any> {
   kind: 'portfolio';
+  /** Opt into a child-only capacity limit with distinct child ownership in a shared deployment. */
+  liveScope?: 'children';
   manifest: StrategyManifest;
   defaults: TConfig;
   parseConfig(input: unknown): TConfig;

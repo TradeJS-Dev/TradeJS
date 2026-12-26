@@ -2948,6 +2948,52 @@ describe('strategyRuntime', () => {
     );
   });
 
+  it('provides contiguous decision history without exposing current bars or future values', async () => {
+    const gate = jest.fn(() => ({ allow: false }));
+    setStrategyManifestHooks('TrendLine', { beforeEntryGate: gate });
+    const { strategy } = await makeRuntime(
+      () => makeDecisionEntry(),
+      { INTERVAL: '15' },
+      { universe: 'crypto' },
+    );
+    for (const index of [1, 2, 3]) {
+      await strategy(
+        { timestamp: index * 900000, close: index } as any,
+        { timestamp: index * 900000, close: 10 * index } as any,
+      );
+    }
+    const { previousCandles } = (gate as jest.Mock).mock.calls.at(-1)[0];
+    expect(previousCandles('btc', 2)).toEqual([
+      { timestamp: 900000, close: 10 },
+      { timestamp: 1800000, close: 20 },
+    ]);
+    expect(previousCandles('symbol', 1)[0].close).toBe(2);
+    expect(previousCandles('symbol', 3)).toEqual([]);
+    expect(previousCandles('symbol', 0)).toEqual([]);
+    await strategy(
+      { timestamp: 4500000 } as any,
+      { timestamp: 4500000 } as any,
+    );
+    expect(
+      (gate as jest.Mock).mock.calls.at(-1)[0].previousCandles('btc', 1),
+    ).toEqual([]);
+  });
+
+  it('rejects an ordinary protection update on a position belonging to a live portfolio', async () => {
+    mockGetActiveRuntimeTrade.mockResolvedValueOnce({
+      runtimeConfigId: 'portfolio:Pool',
+    });
+    const { strategy } = await makeRuntime(
+      () => makeDecisionProtect(),
+      { ENV: 'CRON' },
+      { accountId: 'default', deploymentId: 'production' },
+    );
+    expect(
+      await strategy({ timestamp: 1 } as any, { timestamp: 1 } as any),
+    ).toBe('PORTFOLIO_POSITION_NOT_OWNED');
+    expect(mockUpdatePositionProtection).not.toHaveBeenCalled();
+  });
+
   it('blocks entry when beforeEntryGate hook returns allow=false', async () => {
     const beforeEntryGate = jest.fn(async () => ({
       allow: false,
