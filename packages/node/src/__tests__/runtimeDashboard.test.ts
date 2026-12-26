@@ -213,6 +213,46 @@ describe('runtime dashboard', () => {
     },
   );
 
+  it.each([
+    [180, 180],
+    [365, 365],
+    [366, 365],
+  ])(
+    'loads %i days of runtime history up to one year',
+    async (days, expectedDays) => {
+      const now = Date.UTC(2026, 11, 26);
+      let pending = 0;
+      let peak = 0;
+      const getClosedPnl = jest.fn(async () => {
+        pending += 1;
+        peak = Math.max(peak, pending);
+        await Promise.resolve();
+        pending -= 1;
+        return [];
+      });
+      mockGetConnectorCreatorByProvider.mockResolvedValue(async () => ({
+        universe: 'crypto',
+        getClosedPnl,
+      }));
+
+      const response = await loadRuntimeDashboard({
+        userName: 'root',
+        hours: String(days * 24),
+        now,
+      });
+
+      expect(response.hours).toBe(expectedDays * 24);
+      expect(peak).toBeLessThanOrEqual(13);
+      expect(getClosedPnl).toHaveBeenCalledTimes(Math.ceil(expectedDays / 7));
+      expect(getClosedPnl).toHaveBeenCalledWith(
+        expect.objectContaining({ startTime: now - expectedDays * 86_400_000 }),
+      );
+      expect(getClosedPnl).toHaveBeenCalledWith(
+        expect.objectContaining({ endTime: now }),
+      );
+    },
+  );
+
   it('builds the complete dashboard read model through one interface', async () => {
     const response = await loadRuntimeDashboard({
       userName: 'root',

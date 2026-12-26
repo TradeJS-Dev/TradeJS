@@ -9,7 +9,6 @@ import {
   Heading,
   Skeleton,
   Stack,
-  Tabs,
   Text,
   chakra,
 } from '@chakra-ui/react';
@@ -20,8 +19,6 @@ import type {
 } from '@tradejs/types';
 import { PageAction, PageHeader, PageLayout } from '#shared/PageLayout';
 import type { SavedCoverage } from '#app/lib/dataCoverageOverview';
-
-import { DataBackfillQueue, QueueGapButton } from './DataBackfillQueue';
 
 const coverageSkeleton = {
   '--start-color': 'colors.gray.600',
@@ -86,7 +83,6 @@ async function loadCoverageOverview(
   dataset: string,
   year: number,
   signal: AbortSignal,
-  refresh: boolean,
   onProgress: (progress: ScanProgress) => void,
 ): Promise<SavedCoverage> {
   const params = new URLSearchParams({
@@ -95,7 +91,6 @@ async function loadCoverageOverview(
     progress: '1',
     overview: '1',
   });
-  if (refresh) params.set('refresh', '1');
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(135_000)]);
   for (;;) {
     const response = await fetch(`/api/data-coverage?${params}`, {
@@ -103,8 +98,6 @@ async function loadCoverageOverview(
     });
     if (response.status === 202) {
       onProgress(await response.json());
-      params.delete('refresh');
-      params.set('waiting', '1');
       await new Promise((resolve) => setTimeout(resolve, 1200));
       requestSignal.throwIfAborted();
       continue;
@@ -114,29 +107,17 @@ async function loadCoverageOverview(
   }
 }
 
-async function loadCoverage<T>(
-  dataset: string,
-  year: number,
-  signal: AbortSignal,
-  options: { day?: number; refresh?: boolean } = {},
-): Promise<T> {
-  const params = new URLSearchParams({ dataset, year: String(year) });
-  if (options.day !== undefined) params.set('day', String(options.day));
-  if (options.refresh) params.set('refresh', '1');
-  const response = await fetch(`/api/data-coverage?${params}`, { signal });
-  if (!response.ok) throw new Error('Could not load data coverage.');
-  return response.json();
-}
-
 function DayDetails({
   dataset,
   year,
   day,
+  calculatedAt,
   onClose,
 }: {
   dataset: DataCoverageDataset;
   year: number;
   day: number;
+  calculatedAt: number;
   onClose: () => void;
 }) {
   const [details, setDetails] = useState<DataCoverageSeriesDay[] | 'error'>();
@@ -144,12 +125,16 @@ function DayDetails({
 
   useEffect(() => {
     const controller = new AbortController();
-    void loadCoverage<DataCoverageSeriesDay[]>(
-      dataset.id,
-      year,
-      controller.signal,
-      { day },
-    )
+    const params = new URLSearchParams({
+      dataset: dataset.id,
+      year: String(year),
+      day: String(day),
+    });
+    void fetch(`/api/data-coverage?${params}`, { signal: controller.signal })
+      .then((response): Promise<DataCoverageSeriesDay[]> => {
+        if (!response.ok) throw new Error('Could not load series.');
+        return response.json();
+      })
       .then((result) => {
         if (!controller.signal.aborted) setDetails(result);
       })
@@ -157,7 +142,7 @@ function DayDetails({
         if (!controller.signal.aborted) setDetails('error');
       });
     return () => controller.abort();
-  }, [dataset.id, day, year]);
+  }, [dataset.id, day, year, calculatedAt]);
 
   const gaps = Array.isArray(details)
     ? details.filter(({ missing }) => missing > 0)
@@ -247,13 +232,6 @@ function DayDetails({
                     {number.format(loaded)} loaded · {number.format(missing)}{' '}
                     missing
                   </Text>
-                  {missing > 0 && (
-                    <QueueGapButton
-                      dataset={dataset.id}
-                      series={key}
-                      day={day}
-                    />
-                  )}
                 </Box>
               ))}
             </Grid>
@@ -457,13 +435,14 @@ function CoverageRow({
           })}
         </Grid>
       </Grid>
-      {selection !== undefined && (
+      {selection !== undefined && result && 'calculatedAt' in result && (
         <Box id={detailId}>
           <DayDetails
             key={selection}
             dataset={dataset}
             year={year}
             day={selection}
+            calculatedAt={result.calculatedAt}
             onClose={() => onSelect(selection)}
           />
         </Box>
@@ -476,15 +455,13 @@ function CoverageOverview({
   datasets,
   year,
   to,
-  refresh,
-  revision,
+  onLatestEnd,
   initialCoverage,
 }: {
   datasets: DataCoverageDataset[];
   year: number;
   to: number;
-  refresh: boolean;
-  revision: number;
+  onLatestEnd: (end: number) => void;
   initialCoverage: SavedCoverage[];
 }) {
   const [results, setResults] = useState<Record<string, CoverageResult>>(() =>
@@ -525,13 +502,12 @@ function CoverageOverview({
       Object.fromEntries(
         datasets.map(({ id }) => [
           id,
-          refresh || !savedIds.has(id)
-            ? { scannedDays: 0, totalDays: 0 }
-            : 'ready',
+          !savedIds.has(id) ? { scannedDays: 0, totalDays: 0 } : 'ready',
         ]),
       ),
     );
 
+    let hasGaps = false;
     const loadRows = async (rows: DataCoverageDataset[]) => {
       for (const dataset of rows) {
         if (controller.signal.aborted) return;
@@ -541,7 +517,6 @@ function CoverageOverview({
             id,
             year,
             controller.signal,
-            refresh,
             (progress) => {
               if (controller.signal.aborted) return;
               setScans((current) => ({ ...current, [id]: progress }));
@@ -552,6 +527,7 @@ function CoverageOverview({
             },
           );
           if (controller.signal.aborted) return;
+          hasGaps ||= overview.coverage.days.some((day) => day.missing > 0);
           setResults((current) => ({ ...current, [id]: overview }));
           setScans((current) => ({ ...current, [id]: 'ready' }));
         } catch {
@@ -563,6 +539,7 @@ function CoverageOverview({
         }
       }
     };
+    const groups: DataCoverageDataset[][] = [];
     for (const rows of Map.groupBy(
       datasets,
       ({ provider }) => provider,
@@ -570,12 +547,43 @@ function CoverageOverview({
       const heavy = rows.filter(
         ({ id }) => id.includes('-candles-') || id.startsWith('coinalyze-'),
       );
-      const light = rows.filter((row) => !heavy.includes(row));
-      void loadRows(heavy.sort((left, right) => right.stepMs - left.stepMs));
-      void loadRows(light);
+      groups.push(
+        heavy.sort((left, right) => right.stepMs - left.stepMs),
+        rows.filter((row) => !heavy.includes(row)),
+      );
     }
-    return () => controller.abort();
-  }, [datasets, initialCoverage, refresh, revision, year]);
+
+    let loading = false;
+    const update = async () => {
+      if (loading || document.hidden) return;
+      loading = true;
+      hasGaps = false;
+      onLatestEnd((Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS);
+      try {
+        await Promise.all(groups.map(loadRows));
+        if (hasGaps && !controller.signal.aborted && !document.hidden) {
+          await fetch('/api/data-coverage', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ year }),
+            signal: controller.signal,
+          });
+        }
+      } catch {
+        // Keep the available coverage visible and retry on the next check.
+      } finally {
+        loading = false;
+      }
+    };
+    void update();
+    const timer = setInterval(update, 60_000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [datasets, initialCoverage, onLatestEnd, year]);
 
   const ready = Object.values(scans).filter(
     (state) => state === 'ready',
@@ -712,12 +720,10 @@ export function DataCoverageView({
   latest: number;
   initialCoverage: SavedCoverage[];
 }) {
-  const [tab, setTab] = useState('coverage');
   const [latestEnd, setLatestEnd] = useState(latest);
   const latestYear = new Date(latestEnd - DAY_MS).getUTCFullYear();
-  const [year, setYear] = useState(latestYear);
-  const [refresh, setRefresh] = useState(0);
-  const [forceRefresh, setForceRefresh] = useState(false);
+  const [selectedYear, setYear] = useState<number>();
+  const year = selectedYear ?? latestYear;
   const to = Math.min(Date.UTC(year + 1, 0, 1), latestEnd);
 
   return (
@@ -726,100 +732,62 @@ export function DataCoverageView({
         <PageHeader
           title="Data coverage"
           actions={
-            tab === 'coverage' && (
-              <>
-                <PageAction
-                  aria-label="Previous year"
-                  disabled={year <= 1970}
-                  onClick={() => {
-                    setForceRefresh(false);
-                    setYear(year - 1);
-                  }}
-                >
-                  <FiChevronLeft />
-                </PageAction>
-                <Text
-                  minW="52px"
-                  textAlign="center"
-                  fontSize="sm"
-                  aria-live="polite"
-                >
-                  {year}
-                </Text>
-                <PageAction
-                  aria-label="Next year"
-                  disabled={year === latestYear}
-                  onClick={() => {
-                    setForceRefresh(false);
-                    setYear(year + 1);
-                  }}
-                >
-                  <FiChevronRight />
-                </PageAction>
-                <PageAction
-                  onClick={() => {
-                    const nextEnd =
-                      (Math.floor(Date.now() / DAY_MS) + 1) * DAY_MS;
-                    setLatestEnd(nextEnd);
-                    setYear((current) =>
-                      current === latestYear
-                        ? new Date(nextEnd - DAY_MS).getUTCFullYear()
-                        : current,
-                    );
-                    setForceRefresh(true);
-                    setRefresh((current) => current + 1);
-                  }}
-                >
-                  Refresh
-                </PageAction>
-              </>
-            )
+            <>
+              <PageAction
+                aria-label="Previous year"
+                disabled={year <= 1970}
+                onClick={() => setYear(year - 1)}
+              >
+                <FiChevronLeft />
+              </PageAction>
+              <Text
+                minW="52px"
+                textAlign="center"
+                fontSize="sm"
+                aria-live="polite"
+              >
+                {year}
+              </Text>
+              <PageAction
+                aria-label="Next year"
+                disabled={year === latestYear}
+                onClick={() =>
+                  setYear(year + 1 === latestYear ? undefined : year + 1)
+                }
+              >
+                <FiChevronRight />
+              </PageAction>
+            </>
           }
         />
-        <Tabs.Root
-          value={tab}
-          onValueChange={({ value }) => setTab(value)}
-          lazyMount
-        >
-          <Tabs.List>
-            <Tabs.Trigger value="coverage">Coverage</Tabs.Trigger>
-            <Tabs.Trigger value="queue">Backfill queue</Tabs.Trigger>
-          </Tabs.List>
-          <Tabs.Content value="coverage">
-            <Stack gap={3}>
-              <Text fontSize="sm" color="fg.muted">
-                Open a month to see daily coverage, then open a day to see its
-                instruments or indices. Dates are in UTC.
-              </Text>
-              <Flex gapX={5} gapY={2} wrap="wrap" aria-label="Coverage legend">
-                {legend.map(([color, label]) => (
-                  <Flex key={label} align="center" gap={2}>
-                    <Box w={3} h={3} borderRadius="sm" bg={color} />
-                    <Text fontSize="sm" color="gray.300">
-                      {label}
-                    </Text>
-                  </Flex>
-                ))}
+        <Stack gap={3}>
+          <Text fontSize="sm" color="fg.muted">
+            Open a month to see daily coverage, then open a day to see its
+            instruments or indices. Dates are in UTC.
+          </Text>
+          <Flex gapX={5} gapY={2} wrap="wrap" aria-label="Coverage legend">
+            {legend.map(([color, label]) => (
+              <Flex key={label} align="center" gap={2}>
+                <Box w={3} h={3} borderRadius="sm" bg={color} />
+                <Text fontSize="sm" color="gray.300">
+                  {label}
+                </Text>
               </Flex>
-              <CoverageOverview
-                key={year}
-                revision={refresh}
-                datasets={datasets}
-                year={year}
-                to={to}
-                refresh={forceRefresh}
-                initialCoverage={
-                  year === new Date(latest - DAY_MS).getUTCFullYear()
-                    ? initialCoverage
-                    : emptyCoverage
-                }
-              />
-            </Stack>
-          </Tabs.Content>
-          <Tabs.Content value="queue">
-            {tab === 'queue' && <DataBackfillQueue datasets={datasets} />}
-          </Tabs.Content>
-        </Tabs.Root>
+            ))}
+          </Flex>
+          <CoverageOverview
+            key={year}
+            onLatestEnd={setLatestEnd}
+            datasets={datasets}
+            year={year}
+            to={to}
+            initialCoverage={
+              year === new Date(latest - DAY_MS).getUTCFullYear()
+                ? initialCoverage
+                : emptyCoverage
+            }
+          />
+        </Stack>
       </Stack>
     </PageLayout>
   );

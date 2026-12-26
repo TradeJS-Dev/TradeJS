@@ -3,7 +3,7 @@
 import { ClientOnly, Stack } from '@chakra-ui/react';
 import { PageHeader, PageLayout } from '#shared/PageLayout';
 import { Select } from '#ui';
-import { HOURS_OPTIONS } from './derivativesDashboardConfig';
+import { HOURS_OPTIONS } from '#app/lib/dashboardHours';
 import { DerivativesDashboardView } from './DerivativesDashboardView';
 import { useDerivativesDashboard } from './useDerivativesDashboard';
 

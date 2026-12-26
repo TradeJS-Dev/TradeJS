@@ -6,14 +6,6 @@ export type ChartWindow = {
   endTimestamp: number;
 };
 
-export const HOURS_OPTIONS = [
-  { label: 'Last 24h', value: '24' },
-  { label: 'Last 7d', value: '168' },
-  { label: 'Last 30d', value: '720' },
-  { label: 'Last 60d', value: '1440' },
-  { label: 'Last 90d', value: '2160' },
-];
-
 export const FIXED_SYMBOLS = ['BTCUSDT', 'ETHUSDT'] as const;
 
 const DERIVATIVES_TO_KLINE_INTERVAL = {

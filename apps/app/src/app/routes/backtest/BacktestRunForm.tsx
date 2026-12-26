@@ -296,7 +296,7 @@ export const BacktestRunForm = ({
                       role="group"
                       aria-label="Common periods"
                     >
-                      {[7, 30, 90, 180].map((preset) => (
+                      {[7, 30, 90, 180, 365].map((preset) => (
                         <Button
                           key={preset}
                           type="button"

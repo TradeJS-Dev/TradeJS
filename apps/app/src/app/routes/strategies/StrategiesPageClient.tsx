@@ -23,6 +23,7 @@ import {
   useBulkSelection,
 } from '#components/Shared/BulkSelection';
 import { PageHeader, PageLayout } from '#shared/PageLayout';
+import { HOURS_OPTIONS } from '#app/lib/dashboardHours';
 import { updateUrlSearchParams } from '#app/lib/updateUrlSearchParams';
 import { EmptyState, Segment, Select, toaster } from '#ui';
 
@@ -31,6 +32,7 @@ const ALL_RUNTIME_SCOPES = '__all_runtime_scopes__';
 const ALL_RUNTIME_DEPLOYMENTS = '__all_runtime_deployments__';
 type StrategyMode = 'runtime' | 'replay' | 'ai' | 'backtest';
 const DEFAULT_HOURS = '168';
+const DEFAULT_RUNTIME_STATUS = 'enabled';
 
 const MODE_ITEMS = [
   { label: 'Runtime', value: 'runtime' },
@@ -42,13 +44,6 @@ const RUNTIME_STATUS_ITEMS = [
   { label: 'All', value: 'all' },
   { label: 'Enabled', value: 'enabled' },
   { label: 'Disabled', value: 'disabled' },
-];
-const HOURS_OPTIONS = [
-  { label: 'Last 24h', value: '24' },
-  { label: 'Last 7d', value: DEFAULT_HOURS },
-  { label: 'Last 30d', value: '720' },
-  { label: 'Last 60d', value: '1440' },
-  { label: 'Last 90d', value: '2160' },
 ];
 
 const normalizeMode = (value: string | null | undefined): StrategyMode =>
@@ -78,7 +73,8 @@ const RuntimeStrategiesContent = () => {
     DEFAULT_HOURS;
   const status = searchParams.get('status');
   const runtimeStatusFilter =
-    status === 'enabled' || status === 'disabled' ? status : 'all';
+    RUNTIME_STATUS_ITEMS.find(({ value }) => value === status)?.value ??
+    DEFAULT_RUNTIME_STATUS;
   const runtimeUniverse = searchParams.get('universe') || ALL_RUNTIME_SCOPES;
   const runtimeDeployment =
     searchParams.get('deployment') || ALL_RUNTIME_DEPLOYMENTS;
@@ -500,11 +496,11 @@ const RuntimeStrategiesContent = () => {
             ) : null}
             {mode === 'runtime' ? (
               <Segment
-                defaultValue="all"
+                defaultValue={DEFAULT_RUNTIME_STATUS}
                 value={runtimeStatusFilter}
                 onChange={(value) =>
                   updateUrlSearchParams({
-                    status: value === 'all' ? null : value,
+                    status: value === DEFAULT_RUNTIME_STATUS ? null : value,
                   })
                 }
                 items={RUNTIME_STATUS_ITEMS}

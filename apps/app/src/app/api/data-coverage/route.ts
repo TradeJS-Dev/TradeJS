@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { after, NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { logger } from '@tradejs/infra/logger';
 import {
   getDataCoveragePeriodEnd,
@@ -10,12 +11,14 @@ import {
   readSavedCoverage,
 } from '#app/lib/dataCoverageCache';
 import { getCurrentUserName } from '#app/lib/currentUser';
+import { updateCoverageGaps } from '#app/lib/dataBackfillQueue';
 import { INSTALL_USER_NAME } from '#app/lib/installation';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const DAY_MS = 86_400_000;
+const updateSchema = z.object({ year: z.number().int().min(1970) }).strict();
 const reply = (body: unknown, status = 200, cacheStatus?: string) =>
   NextResponse.json(body, {
     status,
@@ -72,18 +75,9 @@ export async function GET(request: NextRequest) {
     const period = { from, to };
     const existing = overview ? getDataCoverageEntry(id, period) : undefined;
     const saved =
-      overview && (!existing?.overview || !existing.snapshot)
+      overview && !existing?.overview
         ? await readSavedCoverage(year, id)
         : null;
-    if (
-      overview &&
-      !refresh &&
-      existing?.expiresAt !== Infinity &&
-      (!existing?.failed || query.get('waiting') !== '1')
-    ) {
-      const previous = existing?.overview ?? saved;
-      if (previous) return reply(previous, 200, 'hit');
-    }
     const { entry, result, status } = getCachedDataCoverage({
       dataset: id,
       period,
@@ -127,4 +121,33 @@ export async function GET(request: NextRequest) {
     logger.error('Could not read market data coverage: %o', error);
     return reply({ error: 'Could not read data from TimescaleDB.' }, 500);
   }
+}
+
+export async function POST(request: NextRequest) {
+  const user = await getCurrentUserName();
+  if (user !== INSTALL_USER_NAME)
+    return reply({ error: 'Access denied.' }, user ? 403 : 401);
+  if (request.headers.get('content-type')?.split(';')[0] !== 'application/json')
+    return reply({ error: 'Expected JSON.' }, 415);
+
+  const input = updateSchema.safeParse(await request.json().catch(() => null));
+  const tomorrow = getDataCoveragePeriodEnd();
+  if (
+    !input.success ||
+    input.data.year > new Date(tomorrow - DAY_MS).getUTCFullYear()
+  )
+    return reply({ error: 'Invalid coverage year.' }, 400);
+
+  const { year } = input.data;
+  after(async () => {
+    try {
+      await updateCoverageGaps(user, {
+        from: Date.UTC(year, 0, 1),
+        to: Math.min(Date.UTC(year + 1, 0, 1), tomorrow),
+      });
+    } catch (error) {
+      logger.error('Could not update market data coverage: %o', error);
+    }
+  });
+  return reply({ accepted: true }, 202);
 }

@@ -7,8 +7,18 @@ import {
 } from '@tradejs/infra/timescale/dataCoverage';
 import { getHashJsonField, setHashJsonField } from '@tradejs/infra/redis';
 import { getCurrentUserName } from '#app/lib/currentUser';
-import { GET } from '../route';
+import { updateCoverageGaps } from '#app/lib/dataBackfillQueue';
+import { invalidateDataCoverage } from '#app/lib/dataCoverageCache';
+import { GET, POST } from '../route';
 
+const mockAfter = jest.fn<void, [() => Promise<void>]>();
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => mockAfter(callback),
+}));
+jest.mock('#app/lib/dataBackfillQueue', () => ({
+  updateCoverageGaps: jest.fn(),
+}));
 jest.mock('@tradejs/infra/timescale/dataCoverage', () => ({
   getDataCoveragePeriodEnd: jest.fn(),
   isDataCoverageDataset: () => true,
@@ -158,7 +168,7 @@ it('retries failures and recomputes recent coverage after the TTL', async () => 
   expect(readSnapshot).toHaveBeenCalledTimes(3);
 });
 
-it('opens the last saved overview after the UTC day changes and only recomputes on refresh', async () => {
+it('keeps the saved overview visible while updating after UTC rollover and gap repair', async () => {
   const dataset = 'bybit-candles-saved-15m';
   const year = { year: '2026', progress: '1', overview: '1' };
   const now = jest.spyOn(Date, 'now').mockReturnValue(to);
@@ -174,14 +184,41 @@ it('opens the last saved overview after the UTC day changes and only recomputes 
   now.mockReturnValue(to + 86_400_000);
   jest.mocked(getDataCoveragePeriodEnd).mockReturnValue(Date.now());
   jest.mocked(getHashJsonField).mockResolvedValue(saved);
-  expect(await (await GET(request(dataset, year))).json()).toEqual(saved);
-  expect(readSnapshot).toHaveBeenCalledTimes(1);
-
-  const refresh = await GET(request(dataset, { ...year, refresh: '1' }));
+  const refresh = await GET(request(dataset, year));
   expect(refresh.status).toBe(202);
   expect(await refresh.json()).toMatchObject({ previous: saved });
-  expect(
-    await (await GET(request(dataset, { ...year, waiting: '1' }))).json(),
-  ).toMatchObject({ calculatedAt: Date.now() });
+  expect(await (await GET(request(dataset, year))).json()).toMatchObject({
+    calculatedAt: Date.now(),
+  });
   expect(readSnapshot).toHaveBeenCalledTimes(2);
+  expect((await GET(request(dataset, year))).status).toBe(200);
+  invalidateDataCoverage(dataset, day);
+  expect((await GET(request(dataset, year))).status).toBe(202);
+  expect(readSnapshot).toHaveBeenCalledTimes(3);
+  expect(mockAfter).not.toHaveBeenCalled();
+});
+
+it('schedules automatic updates only for the owner and the selected UTC year', async () => {
+  const update = (body: object) =>
+    POST(
+      new NextRequest('http://localhost/api/data-coverage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+    );
+  currentUser.mockResolvedValueOnce(null).mockResolvedValueOnce('other');
+  expect((await update({ year: 2026 })).status).toBe(401);
+  expect((await update({ year: 2026 })).status).toBe(403);
+  expect((await update({ year: 2027 })).status).toBe(400);
+  expect((await update({ year: 2026, series: 'BTCUSDT' })).status).toBe(400);
+  expect(mockAfter).not.toHaveBeenCalled();
+
+  expect((await update({ year: 2026 })).status).toBe(202);
+  expect(updateCoverageGaps).not.toHaveBeenCalled();
+  await mockAfter.mock.calls[0][0]();
+  expect(updateCoverageGaps).toHaveBeenCalledWith('root', {
+    from: Date.UTC(2026, 0, 1),
+    to,
+  });
 });

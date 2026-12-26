@@ -162,11 +162,15 @@ it.each([
   },
 );
 
-it('loads the runtime window and applies all runtime filters from the URL', async () => {
+it.each([
+  ['Last 24h', 24],
+  ['Last 180d', 4320],
+  ['Last 365d', 8760],
+] as const)('defaults to enabled for %s', async (period, hours) => {
   window.history.replaceState(
     null,
     '',
-    '/routes/strategies/runtime?hours=24&strategy=Trend&status=enabled&deployment=primary&universe=crypto',
+    `/routes/strategies/runtime?hours=${hours}&strategy=Trend&deployment=primary&universe=crypto`,
   );
   const matching = {
     runtimeKey: 'matching-runtime',
@@ -179,7 +183,7 @@ it('loads the runtime window and applies all runtime filters from the URL', asyn
   };
   jest.mocked(getRuntimeStrategies).mockResolvedValue({
     generatedAt: 1,
-    hours: 24,
+    hours,
     strategies: [
       matching,
       { ...matching, runtimeKey: 'other-strategy', strategyName: 'Other' },
@@ -192,7 +196,10 @@ it('loads the runtime window and applies all runtime filters from the URL', asyn
   render(<StrategiesPageClient />);
 
   await screen.findByText('matching-runtime');
-  expect(getRuntimeStrategies).toHaveBeenCalledWith({ hours: 24 });
+  expect(
+    screen.getByRole('option', { name: period, selected: true }),
+  ).toBeTruthy();
+  expect(getRuntimeStrategies).toHaveBeenLastCalledWith({ hours });
   for (const label of [
     'other-strategy',
     'disabled',

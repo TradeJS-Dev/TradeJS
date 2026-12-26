@@ -541,7 +541,7 @@ export async function getDerivativesSummary(
 ) {
   await ensureDerivativesSchema();
   const pool = getPool();
-  const cappedHours = Math.max(1, Math.min(24 * 90, hours));
+  const cappedHours = Math.max(1, Math.min(24 * 365, hours));
   const cappedLimit = Math.max(10, Math.min(1000, limit));
   const normalizedSymbols = Array.isArray(symbols)
     ? [...new Set(symbols.map(normalizeCandleSymbol).filter(Boolean))]

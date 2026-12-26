@@ -730,6 +730,29 @@ describe('timescale candle helpers', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [180, 180],
+    [365, 365],
+    [366, 365],
+  ])(
+    'queries %i days of derivatives history up to one year',
+    async (days, expectedDays) => {
+      const query = jest.fn().mockResolvedValue({ rows: [] });
+      jest.doMock('pg', () => ({ Pool: jest.fn(() => ({ query })) }));
+      const { getDerivativesSummary } = await import(
+        '@tradejs/infra/timescale/derivatives'
+      );
+
+      const summary = await getDerivativesSummary(days * 24, 200, ['BTCUSDT']);
+
+      expect(summary.hours).toBe(expectedDays * 24);
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('FROM derivatives_market'),
+        [String(expectedDays * 24), 200, ['BTCUSDT']],
+      );
+    },
+  );
+
   it('stores and reads derivatives backfill coverage markers', async () => {
     const query = jest.fn(async (sql: string) => {
       if (sql.includes('FROM derivatives_backfill_coverage')) {

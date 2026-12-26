@@ -1,3 +1,4 @@
+import { runWithConcurrency } from '@tradejs/core/async';
 import { getRuntimeStorageDayKeys } from '@tradejs/core/time';
 import { logger } from '@tradejs/infra/logger';
 import { loadRuntimeDeploymentCompositionEvents } from '@tradejs/infra/runtimeDeploymentEvents';
@@ -46,8 +47,10 @@ import {
 const DEFAULT_PROVIDER = 'bybit';
 const DEFAULT_HOURS = 168;
 const MIN_HOURS = 6;
-const MAX_HOURS = 24 * 90;
+const MAX_HOURS = 24 * 365;
 const BYBIT_MAX_TIME_RANGE_MS = 7 * 24 * 60 * 60 * 1000 - 1_000;
+// Keep longer windows within the previous 90-day peak of 13 weekly requests per endpoint.
+const EXCHANGE_RANGE_CONCURRENCY = 13;
 const EXCHANGE_REQUEST_TIMEOUT_MS = 15_000;
 const ENABLED_BOOLEAN_ENV_VALUES = new Set(['1', 'true', 'yes', 'on']);
 
@@ -344,8 +347,14 @@ const buildStrategyRevisionChanges = ({
   return changes;
 };
 
-const buildExchangeTimeRanges = (startTime: number, endTime: number) => {
-  const ranges: Array<{ startTime: number; endTime: number }> = [];
+type ExchangeTimeRange = { startTime: number; endTime: number };
+
+const loadExchangeRanges = async <T>(
+  startTime: number,
+  endTime: number,
+  load: (range: ExchangeTimeRange) => Promise<T[]>,
+) => {
+  const ranges: ExchangeTimeRange[] = [];
   let cursor = startTime;
 
   while (cursor < endTime) {
@@ -354,7 +363,15 @@ const buildExchangeTimeRanges = (startTime: number, endTime: number) => {
     cursor = rangeEnd + 1;
   }
 
-  return ranges;
+  const results: T[][] = [];
+  await runWithConcurrency(
+    ranges,
+    Math.min(ranges.length, EXCHANGE_RANGE_CONCURRENCY),
+    async (range, index) => {
+      results[index] = (await load(range)) ?? [];
+    },
+  );
+  return results.flat();
 };
 
 const loadExchangeRange = async <T>({
@@ -424,22 +441,18 @@ const loadClosedPnlRows = async ({
   }
 
   try {
-    const rows = (
-      await Promise.all(
-        buildExchangeTimeRanges(startTime, endTime).map((range) =>
-          loadExchangeRange({
-            label: 'getClosedPnl',
+    const rows = await loadExchangeRanges(startTime, endTime, (range) =>
+      loadExchangeRange({
+        label: 'getClosedPnl',
+        ...range,
+        errors,
+        load: () =>
+          connector.getClosedPnl?.({
             ...range,
-            errors,
-            load: () =>
-              connector.getClosedPnl?.({
-                ...range,
-                limit: 100,
-              }) ?? Promise.resolve([]),
-          }),
-        ),
-      )
-    ).flatMap((items) => items ?? []);
+            limit: 100,
+          }) ?? Promise.resolve([]),
+      }),
+    );
 
     return rows.sort((left, right) => left.closedAt - right.closedAt);
   } catch (error) {
@@ -466,22 +479,18 @@ const loadExchangeEntryRows = async ({
   }
 
   try {
-    const rows = (
-      await Promise.all(
-        buildExchangeTimeRanges(startTime, endTime).map((range) =>
-          loadExchangeRange({
-            label: 'getEntryExecutions',
+    const rows = await loadExchangeRanges(startTime, endTime, (range) =>
+      loadExchangeRange({
+        label: 'getEntryExecutions',
+        ...range,
+        errors,
+        load: () =>
+          connector.getEntryExecutions?.({
             ...range,
-            errors,
-            load: () =>
-              connector.getEntryExecutions?.({
-                ...range,
-                limit: 100,
-              }) ?? Promise.resolve([]),
-          }),
-        ),
-      )
-    ).flatMap((items) => items ?? []);
+            limit: 100,
+          }) ?? Promise.resolve([]),
+      }),
+    );
 
     return rows.sort(
       (left, right) => left.entryTimestamp - right.entryTimestamp,
