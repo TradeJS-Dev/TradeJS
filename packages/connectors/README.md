@@ -9,6 +9,13 @@ or a Hyperliquid account to read positions and send orders from your TradeJS run
 - Documentation: https://docs.tradejs.dev
 - Quickstart: https://docs.tradejs.dev/getting-started/quickstart
 
+> **[Trading risks](https://docs.tradejs.dev/introduction/trading-risks)**
+>
+> With trading enabled on a live account, Bybit and Hyperliquid can execute
+> orders with real funds. Check the account and network before sending orders.
+> If a request times out, check the order on the exchange before retrying.
+> A duplicate order can increase your exposure and losses.
+
 ## License
 
 This package remains MIT-licensed. Some TradeJS runtime dependencies use the

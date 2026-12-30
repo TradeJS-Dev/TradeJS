@@ -10,6 +10,15 @@ published packages in your own project, follow the
 To find a strategy, exchange adapter, or plugin, browse the
 [TradeJS Marketplace](https://tradejs.dev/marketplace).
 
+> **[Trading risks](https://docs.tradejs.dev/introduction/trading-risks)**
+>
+> TradeJS strategies, signals and examples do not constitute investment advice.
+> Backtests simulate trades on historical data and cannot guarantee future returns.
+>
+> You can lose your entire trading capital. Leverage magnifies losses. Software
+> errors, connection failures and exchange outages can delay or prevent orders.
+> You are responsible for your settings, risk limits and trading decisions.
+
 ## Try a backtest in your browser
 
 Open the [SMA 9/21 backtest](https://tradejs.dev/marketplace/trading-signals?utm_source=github&utm_medium=readme&utm_campaign=tradejs_examples#backtest-report)

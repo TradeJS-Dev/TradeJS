@@ -109,6 +109,15 @@ Keep diffs focused and preserve public APIs unless the task changes them.
 Use the current source and runnable package behavior to resolve documentation
 discrepancies. Public user documentation belongs in TradeJS-Docs.
 
+## Trading risk notices
+
+Keep a visible [trading risk notice](https://docs.tradejs.dev/introduction/trading-risks)
+in the framework and trading package READMEs. Cover investment advice, simulated
+performance, possible loss of capital, leverage, automation failures and user
+responsibility. Explain the limits of indicators and flag real funds for
+connectors that can place orders. Label simulated results alongside figures.
+Keep these notices separate from license terms.
+
 ## MCP access
 
 Prefer the authenticated TradeJS `/mcp` endpoint for remote market/runtime data,

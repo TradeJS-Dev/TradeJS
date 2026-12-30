@@ -19,6 +19,15 @@ npx create-tradejs my-trading-project
 Docker with the Compose plugin and Node.js 24 are required. Generated projects include a `.nvmrc` file; run
 `nvm use` in the project before local commands.
 
+> **[Trading risks](https://docs.tradejs.dev/introduction/trading-risks)**
+>
+> TradeJS strategies, signals and examples do not constitute investment advice.
+> Backtests simulate trades on historical data and cannot guarantee future returns.
+>
+> You can lose your entire trading capital. Leverage magnifies losses. Software
+> errors, connection failures and exchange outages can delay or prevent orders.
+> You are responsible for your settings, risk limits and trading decisions.
+
 ## Codex TradeJS skills
 
 Every generated project includes the complete checksum-managed TradeJS skill

@@ -10,6 +10,11 @@ trend easier to see.
 - Documentation: https://docs.tradejs.dev
 - Quickstart: https://docs.tradejs.dev/getting-started/quickstart
 
+> **[Trading risks](https://docs.tradejs.dev/introduction/trading-risks)**
+>
+> Indicator values are not investment advice. Delayed or missing market data
+> can distort the calculations. Trading can result in losses.
+
 ## License
 
 This package remains MIT-licensed. Some TradeJS runtime dependencies use the

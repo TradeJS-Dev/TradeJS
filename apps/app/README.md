@@ -2,6 +2,15 @@
 
 Publishable Next.js UI package for the TradeJS TypeScript framework, with backtests, charts, and signal flows.
 
+> **[Trading risks](https://docs.tradejs.dev/introduction/trading-risks)**
+>
+> TradeJS strategies, signals and examples do not constitute investment advice.
+> Backtests simulate trades on historical data and cannot guarantee future returns.
+>
+> You can lose your entire trading capital. Leverage magnifies losses. Software
+> errors, connection failures and exchange outages can delay or prevent orders.
+> You are responsible for your settings, risk limits and trading decisions.
+
 ## License
 
 Version 2.0.0 and later is licensed under Business Source License 1.1. The
