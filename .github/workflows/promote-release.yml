@@ -58,13 +58,19 @@ jobs:
           PROJECT_PACKAGE_JSON="$project_package_json" node <<'NODE'
           const packageJson = JSON.parse(process.env.PROJECT_PACKAGE_JSON);
           const betaVersion = process.env.INPUT_BETA_VERSION;
-          const isFramework = (name) =>
-            name.startsWith('@tradejs/') &&
-            name !== '@tradejs/base' &&
-            name !== '@tradejs/strategy-kit' &&
-            !name.startsWith('@tradejs/strategy-');
+          const frameworkPackageNames = new Set([
+            '@tradejs/types',
+            '@tradejs/infra',
+            '@tradejs/core',
+            '@tradejs/node',
+            '@tradejs/indicators',
+            '@tradejs/connectors',
+            '@tradejs/cli',
+            '@tradejs/app',
+            'create-tradejs',
+          ]);
           const frameworkPackages = Object.entries(packageJson.dependencies ?? {})
-            .filter(([name]) => isFramework(name));
+            .filter(([name]) => frameworkPackageNames.has(name));
           if (!frameworkPackages.length) {
             throw new Error('Project has no framework package cohort');
           }
