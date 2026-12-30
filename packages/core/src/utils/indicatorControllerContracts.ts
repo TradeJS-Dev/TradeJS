@@ -66,6 +66,8 @@ export type IndicatorRuntimeState = {
 };
 
 export type IndicatorsControllerRuntimeState = {
+  pluginCheckpoints?: Record<string, string>;
+  pluginIndicators?: Record<string, number | null>;
   indicatorState: IndicatorRuntimeState;
   indicatorHistory: Record<string, NumericHistoryBuffer>;
   btcRuntimeHistory: Record<string, NumericHistoryBuffer>;
@@ -85,6 +87,8 @@ export type IndicatorsControllerRuntimeState = {
 
 export type IndicatorsControllerCheckpointState = Pick<
   IndicatorsControllerRuntimeState,
+  | 'pluginCheckpoints'
+  | 'pluginIndicators'
   | 'indicatorState'
   | 'rawCoinCandles'
   | 'rawBtcCandles'

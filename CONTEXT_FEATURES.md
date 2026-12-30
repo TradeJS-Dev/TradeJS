@@ -20,7 +20,7 @@ proof that it equals the standalone strategy's detector/configuration.
 | Multi-timeframe context                                                                                | Keep common timestamp-aligned calculations                                                                          | Closed higher timeframe candles only; no future completed HTF bar                                                |
 | `baseContext.gateFeatures` scores and decision hints                                                   | Preserve legacy semantics for existing adapters; new policy decisions belong in strategy adapters, not measurements | Existing heuristic exclusions stay; explicit `policy` role is never a discovery input                            |
 | `additionalIndicators.marketContext`                                                                   | An AI presentation of canonical context, not an independent data source                                             | Compact search excludes the duplicate; BTC/ETH presentation uses one shared normalizer                           |
-| Indicator plugin values                                                                                | Keep existing scoped plugin registry; add optional `aiFeatures` on enabled entries                                  | Same schema and projection as strategy features                                                                  |
+| Indicator plugin values                                                                                | Keep the scoped registry and optional `aiFeatures` on AI-enabled entries                                  | Same schema and projection as strategy features                                                                  |
 | Monthly ticker profile                                                                                 | Core computes, infra stores, CLI prepares, node attaches                                                            | Values/groups are inputs; provenance and coverage have separate roles                                            |
 
 No field was deleted solely because the current gates do not read it. No common
@@ -93,8 +93,24 @@ A manifest's required core profile is loaded independently of dataset export.
 
 `@tradejs/core/aiFeatures` exports `projectAiFeatures`, validation and the default
 profile definitions. `@tradejs/types` owns `AiFeatureDefinition` and the versioned
-snapshot. Strategies declare `StrategyManifest.aiFeatures`; indicator plugins
+snapshot. Strategies declare `StrategyManifest.aiFeatures`. Indicator plugins
 can declare `IndicatorPluginEntry.aiFeatures`. IDs must be unique across both.
+
+A plugin line reads its current closed candle from
+`signal.additionalIndicators.baseContext.pluginIndicators[historyKey]`.
+The key defaults to the indicator ID. Missing, invalid and warming values
+are null even if the historical array ends in an older valid value. Raw
+plugin values are excluded from automatic discovery. Set `aiEnabled` to
+control explicit AI inputs independently of chart visibility. Omitting it
+keeps the existing `indicator.enabled` behavior.
+
+Candle-only lines can share one `IndicatorPluginEntry.stream` object with
+a versioned ID. Each controller advances it once per bar and saves its own
+bounded checkpoint. A stream returns a record keyed by history key. Use
+`compute` for lines that need BTC or base results and as a fallback for
+older chart hosts. Changes to a stream's checkpoint format require a new
+stream ID. Changes in feature semantics require a new definition version
+and export.
 
 ```ts
 aiFeatures: [

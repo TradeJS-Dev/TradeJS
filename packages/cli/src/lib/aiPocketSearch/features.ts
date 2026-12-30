@@ -922,6 +922,8 @@ export const collectAiPocketFeatureSnapshot = ({
       if (
         segments.join('.') ===
           'additionalIndicators.baseContext.tickerProfile' ||
+        segments.join('.') ===
+          'additionalIndicators.baseContext.pluginIndicators' ||
         segments.join('.') === 'additionalIndicators.tickerProfile' ||
         segments.join('.') === 'additionalIndicators.baseContext.news' ||
         segments.join('.') ===

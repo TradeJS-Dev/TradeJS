@@ -1,5 +1,6 @@
 import type { AiFeatureDefinition, AiPayload, Signal } from '@tradejs/types';
 import { projectAiFeatures } from '@tradejs/core/aiFeatures';
+import { registerIndicatorEntries } from '@tradejs/core/indicators';
 import {
   buildStrategySignal,
   createStrategyIndicatorsState,
@@ -258,6 +259,126 @@ it('keeps the active profile and gate decision through serialized exports', asyn
   expect(buildAiPayloadByStrategy(signal()).signal).not.toHaveProperty(
     'policyProfileId',
   );
+});
+it('uses a hidden chart line in the local gate, frozen dataset and stationary feature search', async () => {
+  resetStrategyRegistryCache();
+  const scope = process.env.PROJECT_CWD || process.cwd();
+  const path = 'additionalIndicators.baseContext.pluginIndicators.fixtureLevel';
+  const feature: AiFeatureDefinition = {
+    id: 'fixture.levelToClose',
+    version: 1,
+    source: 'signal',
+    path,
+    divideBy: 'additionalIndicators.baseContext.candle.close',
+    role: 'input',
+    scope: 'target',
+    stationary: true,
+    unit: 'ratio',
+    description: 'Level / closed price',
+  };
+  registerIndicatorEntries(
+    [
+      {
+        indicator: {
+          id: 'fixtureLevel',
+          label: 'Level',
+          periods: [1],
+          enabled: false,
+        },
+        aiEnabled: true,
+        aiFeatures: [feature],
+        compute: ({ candle }) => (candle.volume === 0 ? null : candle.high),
+      },
+      {
+        indicator: { id: 'off', label: 'Off', periods: [1], enabled: false },
+        aiFeatures: [{ ...feature, id: 'fixture.off' }],
+        compute: () => 1,
+      },
+    ],
+    'fixture',
+    scope,
+  );
+  registerStrategyEntries([
+    {
+      manifest: {
+        name: 'Fixture',
+        aiAdapter: {
+          postProcessLocalAnalysis: ({ payload }) =>
+            payload.featureSnapshot?.values[feature.id] === 1.25
+              ? { direction: 'LONG', quality: 5 }
+              : { direction: null, quality: 1 },
+        },
+      },
+      defaults: {},
+      parseConfig: () => ({}),
+      createCore: jest.fn(),
+    },
+  ]);
+  const data = Array.from({ length: 110 }, (_, i) => ({
+    timestamp: 1700000000000 + i * 900000,
+    dt: 'test',
+    open: 100,
+    close: 100,
+    low: 98,
+    high: 125,
+    volume: 2,
+    turnover: 200,
+  }));
+  const state = createStrategyIndicatorsState({
+    env: 'CRON',
+    pluginRegistryScope: scope,
+    data,
+    btcData: data,
+  });
+  const entry = () =>
+    buildStrategySignal({
+      ...signal(),
+      timestamp: data[data.length - 1].timestamp,
+      indicators: state.snapshot({ compact: true }),
+    });
+  const original = entry();
+  const payload = buildAiPayloadByStrategy(original);
+  expect(payload.featureSnapshot?.values).toEqual({ [feature.id]: 1.25 });
+  expect(await runAiPromptLocal(original)).toMatchObject({
+    direction: 'LONG',
+    quality: 5,
+  });
+  const restored = extractSignalFromAiDatasetRow({
+    signalId: original.signalId,
+    strategyName: original.strategy,
+    symbol: original.symbol,
+    direction: 'LONG',
+    timestamp: original.timestamp,
+    profit: 1,
+    payload: JSON.parse(JSON.stringify(payload)),
+  });
+  const replay = buildAiPayloadByStrategy(restored);
+  expect(replay.featureSnapshot).toEqual(payload.featureSnapshot);
+  expect(await runAiPromptLocal(restored)).toEqual(
+    await runAiPromptLocal(original),
+  );
+  for (const featureProfile of ['all', 'compact'] as const) {
+    const { features } = collectAiPocketFeatureSnapshot({
+      payload: replay,
+      featureProfile,
+      featurePolicy: 'causal-stationary',
+    });
+    expect(features['registered.fixture.levelToClose']).toBe(1.25);
+    expect(features[path]).toBeUndefined();
+  }
+  const last = data[data.length - 1];
+  data.push({ ...last, timestamp: last.timestamp + 900000, volume: 0 });
+  const missing = entry();
+  expect(
+    buildAiPayloadByStrategy(missing).featureSnapshot?.values[feature.id],
+  ).toBeNull();
+  expect(await runAiPromptLocal(missing)).toMatchObject({
+    direction: null,
+    quality: 1,
+  });
+  expect(
+    buildAiPayloadByStrategy(original).featureSnapshot?.values[feature.id],
+  ).toBe(1.25);
 });
 it('preserves untrimmed registered features through export and native dataset reconstruction', () => {
   const s = signal();

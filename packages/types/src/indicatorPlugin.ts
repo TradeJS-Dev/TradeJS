@@ -49,7 +49,21 @@ export interface IndicatorProviderSeries {
   >;
 }
 
+/** Shared by lines of the same candle-only calculation. State belongs to one controller. */
+export interface IndicatorPluginStream {
+  /** Stable, versioned ID for restoring a bounded checkpoint. */
+  id: string;
+  create: (checkpoint?: string) => {
+    next: (candle: Candle) => Readonly<Record<string, number | null>>;
+    checkpoint: () => string;
+  };
+}
+
 export interface IndicatorPluginEntry {
+  /** Defaults to the chart switch for compatibility with existing plugins. */
+  aiEnabled?: boolean;
+  /** When supplied, the controller advances this stream once for all its lines. */
+  stream?: IndicatorPluginStream;
   aiFeatures?: readonly import('./aiFeatures').AiFeatureDefinition[];
   indicator: Indicator;
   historyKey?: string;

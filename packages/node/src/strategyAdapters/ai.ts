@@ -108,7 +108,10 @@ export const buildAiPayloadByStrategy = (signal: Signal): AiPayload => {
   );
   const indicatorFeatures = getRegisteredIndicatorEntries(
     getTradejsProjectCwd(),
-  ).flatMap((entry) => (entry.indicator.enabled ? entry.aiFeatures ?? [] : []));
+  ).flatMap((entry) => {
+    const enabled = entry.aiEnabled ?? entry.indicator.enabled;
+    return enabled ? entry.aiFeatures ?? [] : [];
+  });
   const hasPortfolio = Boolean(
     signal.additionalIndicators?.portfolioContext ||
       frozen?.definitions.some(({ id }) =>

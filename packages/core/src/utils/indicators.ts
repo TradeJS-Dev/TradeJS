@@ -55,6 +55,7 @@ import {
   type IndicatorValue,
 } from './indicatorMath';
 import { getRegisteredIndicatorEntries } from './indicatorPlugins';
+import { createIndicatorPluginRunner } from './indicatorPluginRunner';
 import {
   createSerializableAtr,
   createSerializableAdx,
@@ -477,9 +478,12 @@ export const createIndicators = (
   } = {},
 ) => {
   const runtimeOnly = options.runtimeOnly === true;
-  const indicatorPluginEntries = runtimeOnly
-    ? []
-    : getRegisteredIndicatorEntries(options.pluginRegistryScope);
+  const plugins = runtimeOnly
+    ? undefined
+    : createIndicatorPluginRunner(
+        getRegisteredIndicatorEntries(options.pluginRegistryScope),
+        options.initialRuntimeState,
+      );
   const includeMlPayload = options.includeMlPayload !== false;
   const indicatorPeriods = resolveIndicatorPeriods(options.periods);
   const controllerStateCandleWindow =
@@ -784,7 +788,6 @@ export const createIndicators = (
     side: restoredState?.breakoutState?.side ?? null,
     barsSinceBreakout: restoredState?.breakoutState?.barsSinceBreakout ?? null,
   };
-  const indicatorPluginErrorShown = new Set<string>();
   let cachedBaseHistoryResult: Record<string, number[]> | null = null;
   let cachedBtcRuntimeHistoryResult: Record<string, number[]> | null = null;
   let cachedHistoryResult: IndicatorsHistorySnapshot | null = null;
@@ -878,6 +881,7 @@ export const createIndicators = (
       return buffer ? materializeNumericHistory(buffer) : [];
     };
     return {
+      pluginIndicators: plugins?.capture(),
       indicatorHistory: {
         spread: read('spread'),
         atrPct: read('atrPct'),
@@ -1522,12 +1526,12 @@ export const createIndicators = (
       smaObvValue == null ||
       !macdValue;
     // A lag is valid for both windows only while both advance together.
-    // Plugins can inspect the value on any bar, including during warm-up.
+    // Only callbacks reading baseResult need an eager correlation.
     const deferCorrelation =
       !runtimeOnly &&
       !warmingUp &&
       !!btcCandle &&
-      !indicatorPluginEntries.length &&
+      !plugins?.needsBase &&
       indicatorHistory.correlation?.size === ML_BASE_CANDLES_WINDOW;
     if (!deferCorrelation) flushCorrelations();
     if (!runtimeOnly) {
@@ -1536,8 +1540,7 @@ export const createIndicators = (
     }
     const correlation = deferCorrelation
       ? undefined
-      : correlationBtcWindow.size() &&
-          (!warmingUp || indicatorPluginEntries.length)
+      : correlationBtcWindow.size() && (!warmingUp || plugins?.needsBase)
         ? correlationAt(0)
         : 0;
     if (deferCorrelation) pendingCorrelations++;
@@ -1575,47 +1578,6 @@ export const createIndicators = (
     }
     recordProfile('spreadMs');
 
-    const computePluginSeries = (baseResult: Partial<IndicatorSnapshot>) => {
-      const pluginSeries: Record<string, number> = {};
-
-      for (const pluginEntry of indicatorPluginEntries) {
-        if (!pluginEntry.compute) continue;
-
-        const historyKey = pluginEntry.historyKey || pluginEntry.indicator.id;
-        try {
-          const pluginValue = pluginEntry.compute({
-            candle,
-            btcCandle,
-            data: candlesHistory,
-            btcData: btcCandlesHistory,
-            baseResult,
-          });
-
-          if (
-            pluginValue == null ||
-            typeof pluginValue !== 'number' ||
-            !Number.isFinite(pluginValue)
-          ) {
-            continue;
-          }
-
-          pluginSeries[historyKey] = pluginValue;
-          pushIndicator(historyKey, pluginValue);
-        } catch (error) {
-          if (indicatorPluginErrorShown.has(historyKey)) {
-            continue;
-          }
-          indicatorPluginErrorShown.add(historyKey);
-          // Log once per plugin key to avoid noisy per-candle output.
-          console.warn(
-            `Indicator plugin "${historyKey}" compute failed: ${String(error)}`,
-          );
-        }
-      }
-
-      return pluginSeries;
-    };
-
     const window1h = runtimeOnly
       ? null
       : window1hTracker.push(currentIndex, currentTimestamp);
@@ -1649,13 +1611,20 @@ export const createIndicators = (
     recordProfile('windowStatsMs');
 
     if (warmingUp) {
-      if (indicatorPluginEntries.length) {
-        computePluginSeries({
-          prevCandle,
-          correlation,
-          spread,
+      if (plugins) {
+        plugins.advance(
           candle,
-        });
+          pushIndicator,
+          plugins.needsBase
+            ? {
+                candle,
+                btcCandle,
+                data: candlesHistory,
+                btcData: btcCandlesHistory,
+                baseResult: { prevCandle, correlation, spread, candle },
+              }
+            : undefined,
+        );
         recordProfile('pluginMs');
       }
       finishProfile(true);
@@ -1774,9 +1743,20 @@ export const createIndicators = (
     applyIndicatorsToHistory(baseResult, pushIndicator);
     recordProfile('historyMs');
 
-    const pluginSeries = indicatorPluginEntries.length
-      ? computePluginSeries({ ...baseResult, candle, prevCandle, correlation })
-      : undefined;
+    if (plugins)
+      plugins.advance(
+        candle,
+        pushIndicator,
+        plugins.needsBase
+          ? {
+              candle,
+              btcCandle,
+              data: candlesHistory,
+              btcData: btcCandlesHistory,
+              baseResult: { ...baseResult, candle, prevCandle },
+            }
+          : undefined,
+      );
     recordProfile('pluginMs');
     // Keep every rolling state and plugin current. Most bars only read the
     // history buffers, so materialize the latest snapshot on its first read.
@@ -1790,14 +1770,19 @@ export const createIndicators = (
 
       const result = {
         ...baseResult,
-        ...pluginSeries,
         candle,
         prevCandle,
         highLevel,
         lowLevel,
         correlation: currentCorrelation,
-      } as IndicatorSnapshot;
+      } as IndicatorSnapshot & Record<string, unknown>;
 
+      if (plugins && capturedContext.pluginIndicators) {
+        for (const key of plugins.keys) {
+          const value = capturedContext.pluginIndicators[key];
+          if (value !== null) result[key] = value;
+        }
+      }
       Object.defineProperty(result, 'baseContext', {
         configurable: true,
         enumerable: true,
@@ -1893,6 +1878,7 @@ export const createIndicators = (
         Number.isFinite(limit) && limit > 0 ? Math.trunc(limit) : 5;
       const keys = new Set<string>([
         ...BASE_HISTORY_KEYS,
+        ...(plugins?.keys ?? []),
         ...BTC_RUNTIME_KEYS,
         ...CANDLE_SERIES_KEYS,
         ...Array.from(STRATEGY_SNAPSHOT_LAZY_KEYS),
@@ -2023,6 +2009,7 @@ export const createIndicators = (
   });
 
   const runtimeState = (): IndicatorsControllerRuntimeState => ({
+    ...plugins?.checkpoint(),
     indicatorState: {
       maFast: ma14.snapshot(),
       maMedium: ma49.snapshot(),
@@ -2125,6 +2112,7 @@ export const createIndicators = (
   });
 
   const checkpointRuntimeState = (): IndicatorsControllerCheckpointState => ({
+    ...plugins?.checkpoint(),
     indicatorState: {
       maFast: ma14.snapshot(),
       maMedium: ma49.snapshot(),

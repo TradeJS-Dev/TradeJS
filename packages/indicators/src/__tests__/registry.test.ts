@@ -3,6 +3,12 @@ let warnSpy: jest.SpyInstance<void, [message?: any, ...optionalParams: any[]]>;
 
 const loadRegistry = () => {
   jest.resetModules();
+  // Registry storage is shared across entry points and module reloads.
+  jest
+    .requireActual<
+      typeof import('@tradejs/core/indicators')
+    >('@tradejs/core/indicators')
+    .resetIndicatorRegistryCache();
 
   return require('../registry') as typeof import('../registry');
 };

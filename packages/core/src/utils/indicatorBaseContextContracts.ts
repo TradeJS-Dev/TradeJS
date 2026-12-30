@@ -76,6 +76,7 @@ export type BaseContextPsarInput = {
 };
 
 export type BuildBaseContextParams = {
+  pluginIndicators?: Record<string, number | null>;
   candle: Candle;
   prevCandle: Candle | null;
   baseResult: BaseResultSnapshot;

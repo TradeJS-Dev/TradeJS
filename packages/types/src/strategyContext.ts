@@ -868,6 +868,8 @@ export interface BaseContextGateFeatures {
 }
 
 export interface BaseStrategyContextSnapshot {
+  /** Current closed bar by plugin history key. Null during warm-up or a data gap. */
+  pluginIndicators?: Record<string, number | null>;
   providers?: import('./dataProviders').ProviderContext;
   news?: import('./news').NewsContext;
   tickerProfile?: import('./tickerProfile').TickerProfileContext;

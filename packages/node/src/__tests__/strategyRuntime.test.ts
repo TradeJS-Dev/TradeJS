@@ -8,6 +8,7 @@ jest.mock('../providers/catalog', () => ({
   ...jest.requireActual('../providers/catalog'),
 }));
 const mockLoadNewsContext = jest.fn();
+const mockGetIndicatorContext = jest.fn();
 jest.mock('../strategyHelpers/newsContext', () => ({
   ...jest.requireActual('../strategyHelpers/newsContext'),
   loadNewsContext: (...args: unknown[]) => mockLoadNewsContext(...args),
@@ -35,6 +36,7 @@ jest.mock('@tradejs/core/strategies', () => ({
   createStrategyAPI: jest.fn((params: any) => ({
     skip: (code: string) => ({ kind: 'skip', code }),
     nextIndicators: jest.fn(),
+    getBaseContext: mockGetIndicatorContext,
     getCurrentPosition: jest.fn(),
     entry: (entryParams: any) => ({
       kind: 'entry',
@@ -194,6 +196,7 @@ import { createStrategyRuntime } from '../strategyRuntime';
 import { executeEntryDecision } from '../strategy/runtimeExecution';
 import { EntrySubmissionValidationError } from '../strategy/entryExecutionValidation';
 import { createStrategyAPI } from '@tradejs/core/strategies';
+import { registerIndicatorEntries } from '@tradejs/core/indicators';
 import { logger } from '@tradejs/infra/logger';
 import * as manifestsModule from '../strategy/manifests';
 import { strategyEntries as hyperliquidConsensusEntries } from '@tradejs/strategy-hyperliquid-consensus';
@@ -867,6 +870,67 @@ describe('strategyRuntime', () => {
     ).resolves.toBeUndefined();
     expect(mockLoadHyperliquidWhaleFlowContext).toHaveBeenCalledTimes(1);
   });
+
+  it.each([0, 900000])(
+    'attaches plugin values only for the signal candle when a strategy omits its indicators (lag %i)',
+    async (lag) => {
+      registerIndicatorEntries(
+        [
+          {
+            indicator: {
+              id: 'testLevel',
+              label: 'Test',
+              periods: [1],
+              enabled: false,
+            },
+            aiEnabled: true,
+            aiFeatures: [
+              {
+                id: 'test.level',
+                version: 1,
+                source: 'signal',
+                path: 'additionalIndicators.baseContext.pluginIndicators.testLevel',
+                role: 'input',
+                scope: 'target',
+                unit: 'index',
+                description: 'Test level',
+              },
+            ],
+            compute: () => 42,
+          },
+        ],
+        'fixture',
+        process.env.PROJECT_CWD || process.cwd(),
+      );
+      const signal = makeSignal();
+      signal.additionalIndicators.baseContext = { custom: 3 };
+      const candle = {
+        timestamp: signal.timestamp,
+        dt: 'test',
+        open: 100,
+        high: 101,
+        low: 99,
+        close: 100,
+        volume: 1,
+        turnover: 100,
+      };
+      mockGetIndicatorContext.mockReturnValueOnce({
+        candle: { ...candle, timestamp: candle.timestamp - lag },
+        pluginIndicators: { testLevel: 42 },
+      });
+      const { strategy } = await makeRuntime(
+        () => makeDecisionEntry({ signal }),
+        { ENV: 'CRON', MAKE_ORDERS: false },
+      );
+      await strategy(candle, candle);
+      expect(mockGetIndicatorContext).toHaveBeenCalledTimes(1);
+      expect(signal.additionalIndicators.baseContext.custom).toBe(3);
+      expect(signal.additionalIndicators.baseContext.pluginIndicators).toEqual(
+        lag ? undefined : { testLevel: 42 },
+      );
+      expect(mockExecuteEntryOrder).not.toHaveBeenCalled();
+    },
+  );
 
   it('initializes indicators on the fly without cached restore state', async () => {
     mockResolveStrategyConfig.mockResolvedValue({

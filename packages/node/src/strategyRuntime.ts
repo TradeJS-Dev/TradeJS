@@ -5,6 +5,7 @@ import {
 } from './providers/decision';
 import { entryLifecycleEnabled } from './diagnostics/entryLifecycle';
 import { intervalToMs } from '@tradejs/core/data';
+import { getRegisteredIndicatorEntries } from '@tradejs/core/indicators';
 import {
   loadNewsContext,
   withNewsContext,
@@ -740,6 +741,11 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       return undefined;
     };
 
+    const hasIndicatorInputs = getRegisteredIndicatorEntries(projectRoot).some(
+      (entry) =>
+        (entry.aiEnabled ?? entry.indicator.enabled) &&
+        entry.aiFeatures?.length,
+    );
     const indicatorsState = createStrategyIndicatorsState({
       env,
       data,
@@ -1315,6 +1321,29 @@ export const createStrategyRuntime = <TConfig extends StrategyConfig>({
       });
       const signal = decision.signal;
       if (signal) {
+        // Strategies can emit entries without requesting indicator history.
+        // Fill only the missing measurement from this same decision bar.
+        const existing = signal.additionalIndicators?.baseContext;
+        if (hasIndicatorInputs && !existing?.pluginIndicators) {
+          const current = strategyApi.getBaseContext();
+          if (
+            current?.pluginIndicators &&
+            current.candle.timestamp === signal.timestamp &&
+            (!existing?.candle ||
+              existing.candle.timestamp === signal.timestamp)
+          ) {
+            signal.additionalIndicators = {
+              ...signal.additionalIndicators,
+              baseContext: existing
+                ? {
+                    ...existing,
+                    candle: existing.candle ?? current.candle,
+                    pluginIndicators: current.pluginIndicators,
+                  }
+                : current,
+            };
+          }
+        }
         if (frame?.active) {
           signal.dataDecision = frame.signalDecision;
           signal.providerFeatures = frame.features;

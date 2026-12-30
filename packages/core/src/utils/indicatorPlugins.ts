@@ -13,7 +13,16 @@ type IndicatorRegistryState = {
 };
 
 const DEFAULT_INDICATOR_REGISTRY_SCOPE = '__default__';
-const registryStateByScope = new Map<string, IndicatorRegistryState>();
+// CJS entry points bundle separate copies of this module. Share just the
+// registry, still isolated by Project scope, across CJS and ESM consumers.
+const registryKey = Symbol.for('tradejs.core.indicatorRegistry.v1');
+const host = globalThis as typeof globalThis & {
+  [registryKey]?: Map<string, IndicatorRegistryState>;
+};
+const registryStateByScope = (host[registryKey] ??= new Map<
+  string,
+  IndicatorRegistryState
+>());
 
 const normalizeScope = (scope?: string): string => {
   const normalized = String(scope ?? '').trim();

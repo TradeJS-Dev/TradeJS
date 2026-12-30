@@ -111,6 +111,7 @@ export const buildBaseContextMtfSnapshot = ({
 });
 
 export const buildBaseContextSnapshot = ({
+  pluginIndicators,
   candle,
   prevCandle,
   baseResult,
@@ -938,6 +939,7 @@ export const buildBaseContextSnapshot = ({
   const snapshot = {
     candle,
     prevCandle,
+    ...(pluginIndicators && { pluginIndicators }),
     raw: {
       trend: {
         maFast: baseResult.maFast,

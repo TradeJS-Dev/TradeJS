@@ -1,4 +1,8 @@
-import { Candle } from '@tradejs/types';
+import { Candle, type IndicatorPluginStream } from '@tradejs/types';
+import {
+  registerIndicatorEntries,
+  resetIndicatorRegistryCache,
+} from '../indicatorPlugins';
 import { adx, rsi } from 'fast-technical-indicators';
 import {
   buildMlCandleIndicators,
@@ -37,6 +41,140 @@ const makeCandle = (
   close,
   volume,
   turnover: close * volume,
+});
+
+describe('indicator plugin context', () => {
+  const scope = 'plugin-controller';
+  const options = { pluginRegistryScope: scope };
+  const data = Array.from({ length: 620 }, (_, i) =>
+    makeCandle(i * INTERVAL_15M_MS, 100 + i),
+  );
+  const indicator = (id: string) => ({
+    id,
+    label: id,
+    enabled: false,
+    periods: [1],
+  });
+  afterEach(() => resetIndicatorRegistryCache(scope));
+
+  it('advances shared streams once per bar, including warmup, with independent controllers and resumable state', () => {
+    const step = jest.fn();
+    const stream: IndicatorPluginStream = {
+      id: 'fixture.v1',
+      create: (checkpoint) => {
+        let sum = Number(checkpoint ?? 0);
+        return {
+          checkpoint: () => String(sum),
+          next: ({ close }) => {
+            step();
+            sum += close;
+            return { first: sum, second: close, extra: 3 };
+          },
+        };
+      },
+    };
+    registerIndicatorEntries(
+      ['first', 'second'].map((id) => ({
+        indicator: indicator(id),
+        stream,
+        compute: () => {
+          throw new Error('unexpected fallback');
+        },
+      })),
+      'fixture',
+      scope,
+    );
+    const controller = createIndicators(data, data, options);
+    const earlier = controller.snapshot();
+    const expected = data.reduce((sum, c) => sum + c.close, 0);
+    expect(earlier.baseContext?.pluginIndicators).toEqual({
+      first: expected,
+      second: 719,
+    });
+    expect(controller.latestSnapshot()?.baseContext?.pluginIndicators).toEqual(
+      earlier.baseContext?.pluginIndicators,
+    );
+    expect(controller.snapshot({ compact: true, limit: 2 })).toMatchObject({
+      first: [expected - 719, expected],
+      second: [718, 719],
+    });
+    expect(step).toHaveBeenCalledTimes(data.length);
+    const checkpoint = controller.checkpointRuntimeState();
+    const saved = controller.runtimeState();
+    expect(saved.pluginCheckpoints).toEqual({ 'fixture.v1': String(expected) });
+    const next = makeCandle(620 * INTERVAL_15M_MS, 720);
+    controller.advance(next, next);
+    for (const initialRuntimeState of [checkpoint, saved]) {
+      const resumed = createIndicators([next], [next], {
+        ...options,
+        initialRuntimeState,
+      });
+      expect(resumed.snapshot().baseContext?.pluginIndicators).toEqual({
+        first: expected + 720,
+        second: 720,
+      });
+    }
+    expect(step).toHaveBeenCalledTimes(data.length + 3);
+    expect(earlier.baseContext?.pluginIndicators?.first).toBe(expected);
+    const fresh = createIndicators([next], [], options);
+    expect(fresh.latestNumber('first')).toBe(720);
+    expect(
+      createIndicators(data, [], {
+        pluginRegistryScope: 'unrelated',
+      }).snapshot().baseContext,
+    ).not.toHaveProperty('pluginIndicators');
+    const legacy = {
+      ...checkpoint,
+      pluginCheckpoints: undefined,
+      pluginIndicators: undefined,
+    };
+    expect(
+      createIndicators([next], [], {
+        ...options,
+        initialRuntimeState: legacy,
+      }).latestNumber('first'),
+    ).toBe(legacy.rawCoinCandles.reduce((n, c) => n + c.close, 720));
+  });
+
+  it('keeps eager correlation for legacy plugins and never substitutes the previous sample after a failure', () => {
+    const warn = jest
+      .spyOn(console, 'warn')
+      .mockImplementation(() => undefined);
+    try {
+      registerIndicatorEntries(
+        [
+          {
+            indicator: indicator('legacy'),
+            historyKey: 'observed',
+            compute: ({ baseResult, candle }) => {
+              if (candle.close === 720) return NaN;
+              if (candle.close > 720) throw new Error('fixture error');
+              return baseResult.correlation;
+            },
+          },
+        ],
+        'fixture',
+        scope,
+      );
+      const controller = createIndicators(data, data, options);
+      const first = controller.latestSnapshot();
+      expect(first?.baseContext?.pluginIndicators?.observed).toBe(
+        first?.correlation,
+      );
+      expect(first?.correlation).toBeCloseTo(1);
+      for (let i = 620; i < 623; i++) {
+        const candle = makeCandle(i * INTERVAL_15M_MS, 100 + i);
+        controller.advance(candle, candle);
+        expect(
+          controller.snapshot().baseContext?.pluginIndicators?.observed,
+        ).toBeNull();
+        expect(controller.latestSnapshot()).not.toHaveProperty('observed');
+      }
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe('buildTargetVsBtcContext', () => {
