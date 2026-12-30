@@ -10,6 +10,33 @@ published packages in your own project, follow the
 To find a strategy, exchange adapter, or plugin, browse the
 [TradeJS Marketplace](https://tradejs.dev/marketplace).
 
+> **[Trading risks](https://docs.tradejs.dev/introduction/trading-risks)**
+>
+> TradeJS strategies, signals and examples do not constitute investment advice.
+> Backtests simulate trades on historical data and cannot guarantee future returns.
+>
+> You can lose your entire trading capital. Leverage magnifies losses. Software
+> errors, connection failures and exchange outages can delay or prevent orders.
+> You are responsible for your settings, risk limits and trading decisions.
+
+## Try a backtest in your browser
+
+Open the [SMA 9/21 backtest](https://tradejs.dev/marketplace/trading-signals?utm_source=github&utm_medium=readme&utm_campaign=tradejs_examples#backtest-report)
+and select **Entry**. Compare the candle where the averages cross with the
+next candle, where the simulator fills the order. The
+[Lightweight Charts replay](https://tradejs.dev/marketplace/lightweight-charts?utm_source=github&utm_medium=readme&utm_campaign=tradejs_examples)
+shows the same 18 closed BTCUSDT trades. Both examples use a saved report.
+You can inspect them without an exchange account or a local database.
+
+You can also run these examples locally.
+
+- [Read five closed candles from OKX with CCXT](https://tradejs.dev/marketplace/ccxt?utm_source=github&utm_medium=readme&utm_campaign=tradejs_examples).
+  The adapter reads public market data only.
+- [Calculate Williams %R with Indicator TS](https://tradejs.dev/marketplace/indicatorts?utm_source=github&utm_medium=readme&utm_campaign=tradejs_examples)
+  using 14 candles.
+- [Check a quote's arrival time with Pyth Hermes](https://tradejs.dev/marketplace/pyth-hermes?utm_source=github&utm_medium=readme&utm_campaign=tradejs_examples)
+  using an offline fixture.
+
 ## Set up your checkout
 
 You need Node.js `24.19.0` (see [.nvmrc](.nvmrc)) and Yarn `4.13.0`
